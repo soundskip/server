@@ -23,8 +23,37 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          go-version: '1.27.5'
           cache: false
       - run: test -z "$(gofmt -l .)"
       - run: go vet ./...
       - run: go test -race ./...
+      - name: Smoke test Docker image
+        run: |
+          docker build --tag soundskip-server:smoke .
+          test "$(docker image inspect --format '{{.Config.User}}' soundskip-server:smoke)" = '65532:65532'
+          cleanup() {
+            docker logs soundskip-smoke || true
+            docker rm --force soundskip-smoke
+          }
+          trap cleanup EXIT
+          docker run --detach --name soundskip-smoke \
+            --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --publish 127.0.0.1:8080:8080 \
+            --mount "type=bind,src=$PWD/examples,dst=/annotations,readonly" \
+            soundskip-server:smoke
+          curl --fail --silent --show-error \
+            --retry 5 --retry-all-errors --retry-delay 1 --retry-max-time 15 \
+            --connect-timeout 2 --max-time 5 \
+            --output "$RUNNER_TEMP/segments.json" \
+            http://127.0.0.1:8080/v0/episodes/demo/segments
+          python3 - "$RUNNER_TEMP/segments.json" <<'PY'
+          import json
+          import sys
+
+          with open("examples/demo.json", encoding="utf-8") as source:
+              expected = json.load(source)
+          with open(sys.argv[1], encoding="utf-8") as response:
+              actual = json.load(response)
+          assert actual == expected, (actual, expected)
+          PY
