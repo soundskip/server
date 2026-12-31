@@ -39,9 +39,8 @@ func parseDocument(data []byte) (document, error) {
 	if err != nil {
 		return doc, err
 	}
-	doc.Version, err = integer(fields["version"])
-	if err != nil || doc.Version != 0 {
-		return doc, fmt.Errorf("version must be the integer 0")
+	if !bytes.Equal(fields["version"], []byte("0")) {
+		return doc, fmt.Errorf("version must be the literal JSON token 0")
 	}
 	if err := json.Unmarshal(fields["episodeKey"], &doc.EpisodeKey); err != nil || !episodeKeyPattern.MatchString(doc.EpisodeKey) {
 		return doc, fmt.Errorf("invalid episodeKey")
