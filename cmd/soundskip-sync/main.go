@@ -15,15 +15,13 @@ import (
 	"time"
 
 	"soundskip/server/internal/distribution"
+	"soundskip/server/internal/v1"
 )
-
-// Annotation policy belongs to the versioned validator, not the distribution layer.
-var documentValidator distribution.Validator
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, os.Args[1:], os.Stdout, os.Stderr, documentValidator); err != nil && !errors.Is(err, flag.ErrHelp) {
+	if err := run(ctx, os.Args[1:], os.Stdout, os.Stderr, v1.Validate); err != nil && !errors.Is(err, flag.ErrHelp) {
 		log.Print(err)
 		os.Exit(1)
 	}
@@ -46,7 +44,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, validate 
 			return fmt.Errorf("usage: soundskip-sync publish -source DIRECTORY -root DIRECTORY")
 		}
 		if validate == nil {
-			return fmt.Errorf("v1 validator is not linked; supply internal/v1.Validate at build integration")
+			return fmt.Errorf("document validator is required")
 		}
 		pointer, err := distribution.Publish(*source, *root, validate)
 		if err != nil {
@@ -66,7 +64,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, validate 
 			return fmt.Errorf("usage: soundskip-sync mirror -upstream URL -root DIRECTORY [-interval 1s..24h] [-timeout 1ms..1h] [-attempts 1..5]")
 		}
 		if validate == nil {
-			return fmt.Errorf("v1 validator is not linked; supply internal/v1.Validate at build integration")
+			return fmt.Errorf("document validator is required")
 		}
 		options := distribution.MirrorOptions{Upstream: *upstream, Root: *root, Validate: validate, Attempts: *attempts, Timeout: *timeout}
 		for {

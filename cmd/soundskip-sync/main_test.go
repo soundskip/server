@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"soundskip/server/internal/distribution"
+	"soundskip/server/internal/v1"
 )
 
 func cliValidator(data []byte) (string, error) {
@@ -33,7 +34,7 @@ func TestPublishMirrorCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	var output, stderr bytes.Buffer
-	if err := run(context.Background(), []string{"publish", "-source", source, "-root", origin}, &output, &stderr, cliValidator); err != nil {
+	if err := run(context.Background(), []string{"publish", "-source", source, "-root", origin}, &output, &stderr, v1.Validate); err != nil {
 		t.Fatal(err)
 	}
 	var want distribution.Pointer
@@ -43,12 +44,28 @@ func TestPublishMirrorCommands(t *testing.T) {
 	server := httptest.NewServer(distribution.NewHandler(origin))
 	defer server.Close()
 	output.Reset()
-	if err := run(context.Background(), []string{"mirror", "-upstream", server.URL, "-root", mirror}, &output, &stderr, cliValidator); err != nil {
+	if err := run(context.Background(), []string{"mirror", "-upstream", server.URL, "-root", mirror}, &output, &stderr, v1.Validate); err != nil {
 		t.Fatal(err)
 	}
 	var got distribution.Pointer
 	if err := json.Unmarshal(output.Bytes(), &got); err != nil || got != want {
 		t.Fatalf("mirror output %q: %v", output.String(), err)
+	}
+}
+
+func TestProductionValidatorRejectsInvalidSource(t *testing.T) {
+	source, root := t.TempDir(), t.TempDir()
+	key := strings.Repeat("a", 64)
+	document := []byte(fmt.Sprintf(`{"version":1,"episodeKey":%q,"segments":[],"unexpected":true}`, key))
+	if err := os.WriteFile(filepath.Join(source, key+".json"), document, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := run(context.Background(), []string{"publish", "-source", source, "-root", root}, &output, &output, v1.Validate); err == nil {
+		t.Fatal("production validator accepted an invalid annotation")
+	}
+	if _, err := os.Stat(filepath.Join(root, "current.json")); !os.IsNotExist(err) {
+		t.Fatal("invalid annotation was activated", err)
 	}
 }
 

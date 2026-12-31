@@ -25,7 +25,7 @@ go build -o soundskip-sync ./cmd/soundskip-sync
 
 Commands print the active pointer as one JSON line after each successful publication or synchronization. A once-only mirror exits with an error on failure. Recurring mode reports errors to stderr, preserves the last active generation, and retries at the configured interval. Interrupt or SIGTERM stops the loop; the HTTP server allows a bounded graceful shutdown. The repeat interval must be between one second and 24 hours. A synchronization timeout must be between one millisecond and one hour; the default is ten minutes. Artifact attempts must be between one and five; the default is three.
 
-The package accepts a `Validator func([]byte) (string, error)` and requires the returned episode key to match the manifest and source filename. Merge integration connects the CLI to the community component's `internal/v1.Validate`; distribution does not maintain a second annotation validator.
+The package accepts a `Validator func([]byte) (string, error)` and requires the returned episode key to match the manifest and source filename. The CLI uses `soundskip/server/internal/v1.Validate` from the community component; distribution does not maintain a second annotation validator. Tests can inject a validator, and a nil validator fails closed.
 
 ## Publication files and HTTP
 
@@ -94,7 +94,7 @@ The implementation holds a bounded complete generation in memory before installa
 
 ## Consistency and activation
 
-The publisher captures a sorted flat directory, validates every document, and verifies the captured names and bytes before committing. Cooperating writers must hold the source directory's `.soundskip-publish.lock` directory lock while changing resolved files, including removals. The publisher holds the same lock during capture. Without this shared transaction boundary, a writer can expose mixed logical revisions; per-file atomic rename alone cannot make a multi-file update transactional.
+The publisher captures a sorted flat directory, validates every document, and verifies the captured names and bytes before committing. Cooperating writers must hold the source directory's `.soundskip-publish.lock` directory lock while changing resolved files, including removals. The publisher holds the same lock during capture, so the source directory must be writable by the snapshot process. The lock is created with mode 0700, and each owner defers removal on both success and error. An existing lock makes acquisition fail; retry after the owner finishes, or manually inspect/recover after a crash. Never auto-remove a presumed stale lock. Capture ignores only this control entry. Without this shared transaction boundary, a writer can expose mixed logical revisions; per-file atomic rename alone cannot make a multi-file update transactional.
 
 The output root's `.lock` serializes publisher and mirror processes across instances. A publisher refuses a mirror-bound root. A mirror binds a fresh root to one canonical configured upstream URL before using any cursor. Switching origins requires a fresh root; equal revision with different content and revision rollback both fail closed. Independent hosts can mirror the same service without sharing local state.
 

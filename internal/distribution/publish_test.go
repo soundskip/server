@@ -163,6 +163,30 @@ func TestPublicationAndSourceLocksSerializeInstances(t *testing.T) {
 	if _, err := Publish(source, root, mirrorValidator); err == nil {
 		t.Fatal("ignored cooperating source writer lock")
 	}
+	if _, err := os.Stat(filepath.Join(source, ".soundskip-publish.lock")); err != nil {
+		t.Fatal("removed another owner's source lock", err)
+	}
+}
+
+func TestCaptureReleasesSourceLockAfterValidatorFailure(t *testing.T) {
+	source, root := t.TempDir(), t.TempDir()
+	key := strings.Repeat("a", 64)
+	mirrorWrite(t, source, key, "")
+	validate := func(data []byte) (string, error) {
+		info, err := os.Stat(filepath.Join(source, ".soundskip-publish.lock"))
+		if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
+			t.Fatalf("source lock must be a private directory: %v %v", info, err)
+		}
+		return "", os.ErrInvalid
+	}
+	if _, err := Publish(source, root, validate); err == nil {
+		t.Fatal("accepted validator failure")
+	}
+	for _, lock := range []string{filepath.Join(source, ".soundskip-publish.lock"), filepath.Join(root, ".lock")} {
+		if _, err := os.Stat(lock); !os.IsNotExist(err) {
+			t.Fatal("failed capture leaked owned lock", lock, err)
+		}
+	}
 }
 
 func TestInstallGenerationRejectsIncompleteSetAndImmutableConflict(t *testing.T) {
