@@ -130,6 +130,27 @@ func TestHTTP(t *testing.T) {
 	}
 }
 
+func TestLoadVersionToken(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		version string
+		wantErr bool
+	}{
+		{"literal zero", "0", false},
+		{"negative zero", "-0", true},
+		{"whitespace around zero", " \t\r\n0 \t\r\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			data := strings.Replace(string(demo(t)), `"version":0`, `"version":`+tc.version, 1)
+			put(t, dir, "demo.json", []byte(data))
+			if _, err := Load(dir); (err != nil) != tc.wantErr {
+				t.Fatalf("Load() error = %v, want error %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestLoadRejectsInvalidConfiguration(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
