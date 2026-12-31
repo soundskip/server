@@ -1,6 +1,6 @@
 # Soundskip server
 
-Read-only HTTP API for local Soundskip annotation files, using only the Go standard library.
+Soundskip annotation reads and an invited PostgreSQL-backed contribution service. Audio stays local.
 
 This is the first end-to-end experiment, not a stable v1. It serves metadata for
 an unchanged-PCM anchor-matching experiment; it does not process audio or decide
@@ -81,9 +81,20 @@ configuration directory; total snapshot size is not capped.
 The server validates annotation syntax, not correspondence to audio. It does
 not resolve anchors, enforce segment ordering across an array, or verify matches.
 
-The default address is `127.0.0.1:8080`. There is no authentication or TLS; keep
-this experiment on a trusted local network. It has no database, write API,
-audio upload or hot reload.
+The static server defaults to `127.0.0.1:8080` and has no authentication or TLS;
+keep it on a trusted local network. It has no audio upload or hot reload.
+
+## Private community alpha
+
+The separate `soundskip-community` command accepts invited pseudonymous
+contributions in PostgreSQL and atomically publishes conservative v1 metadata.
+`soundskip-ctl` provides identity derivation, submission, retrieval, voting, and
+reporting. Writes require explicit `-enable-writes`; public reads need no database.
+Use only invited, authorized synthetic annotations. Public contribution and
+evidence export are outside this alpha.
+
+See [community setup, API, trust policy, and recovery](docs/community.md).
+The existing `soundskip-server -dir` mode and v0 responses remain unchanged.
 
 ## Checks
 

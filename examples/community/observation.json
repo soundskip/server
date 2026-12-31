@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "episodeKey": "0d8bc7f01150e89917e8e0e4de6cc4b425cf8780e0aa27a6866a5d8eeee0ca56",
+  "segments": [
+    {
+      "category": "sponsor",
+      "startMs": 1000,
+      "endMs": 2000,
+      "algorithm": "pcm8k-sha256-v0",
+      "before": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "after": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  ]
+}
