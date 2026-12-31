@@ -37,6 +37,35 @@ Response: HTTP 200, `Content-Type: application/json`, and:
 `CGO_ENABLED=0` avoids needing a C compiler. Stop the server with Ctrl-C.
 The quick start was tested on Linux arm64 with Go 1.27.4 obtained through Nix.
 
+## Docker
+
+Requires Docker Engine running Linux containers. Build and run locally; no
+registry account is needed:
+
+```sh
+docker build --tag soundskip-server:local .
+docker run --rm --name soundskip-server \
+  --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --publish 127.0.0.1:8080:8080 \
+  --mount "type=bind,src=$PWD/examples,dst=/annotations,readonly" \
+  soundskip-server:local
+```
+
+Use the quick-start curl command in another terminal. Stop with
+`docker stop soundskip-server`.
+
+The image contains only the static server binary and runs as UID/GID
+`65532:65532`. It listens on `:8080` inside the container; the command publishes
+only to host loopback. The image contains no annotations. Replace
+`$PWD/examples` with an existing absolute directory whose files are readable
+by that UID and whose directories are searchable. Keep the bind mount
+read-only. Restart the container after changing annotations.
+
+The builder pins Go 1.27.5 and an official multi-platform image digest;
+Dependabot checks Docker updates weekly. The final image has no shell or
+health-check utility. CI builds the image and checks the demo response over
+HTTP from the host.
+
 ## API
 
 `GET /v0/episodes/{episodeKey}/segments` returns the complete annotation document.
@@ -79,7 +108,7 @@ for transcoded audio or a production skip policy.
 
 The default address is `127.0.0.1:8080`. There is no authentication or TLS; keep
 this experiment on a trusted local network. It has no database, write API,
-audio upload, hot reload, or Docker setup.
+audio upload or hot reload.
 
 ## Checks
 
