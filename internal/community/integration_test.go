@@ -67,7 +67,7 @@ func TestPostgresHTTPPublication(t *testing.T) {
 		request("/v1/community/observations", credential.Credential, map[string]any{"idempotencyKey": "first", "document": json.RawMessage(doc)}, 201)
 		request("/v1/community/observations", credential.Credential, map[string]any{"idempotencyKey": "first", "document": json.RawMessage(doc)}, 200)
 	}
-	if _, err := s.PublishOne(ctx, p.Write); err != nil {
+	if _, err := s.PublishOne(ctx, p); err != nil {
 		t.Fatal(err)
 	}
 	response, err := server.Client().Get(server.URL + "/v1/episodes/" + key + "/segments")

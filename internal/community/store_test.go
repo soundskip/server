@@ -100,7 +100,7 @@ func drain(t *testing.T, s *Store) map[string][]byte {
 	t.Helper()
 	out := map[string][]byte{}
 	for i := 0; i < 300; i++ {
-		worked, err := s.PublishOne(context.Background(), func(key string, doc []byte) error { out[key] = doc; return nil })
+		worked, err := s.publishOne(context.Background(), func(key string, doc []byte) error { out[key] = doc; return nil })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -306,7 +306,7 @@ func TestStoreIdempotencyQuotasAndRetries(t *testing.T) {
 	if _, _, err := s.Submit(ctx, a, "over-quota", doc); !errors.Is(err, ErrLimited) {
 		t.Fatal("quota", err)
 	}
-	worked, err := s.PublishOne(ctx, func(string, []byte) error { return errors.New("disk unavailable") })
+	worked, err := s.publishOne(ctx, func(string, []byte) error { return errors.New("disk unavailable") })
 	if !worked || err == nil {
 		t.Fatal(worked, err)
 	}
@@ -314,7 +314,7 @@ func TestStoreIdempotencyQuotasAndRetries(t *testing.T) {
 	if err := s.pool.QueryRow(ctx, "SELECT attempts FROM ss_jobs WHERE episode_key=$1", key).Scan(&attempts); err != nil || attempts != 1 {
 		t.Fatal(attempts, err)
 	}
-	worked, err = s.PublishOne(ctx, func(string, []byte) error { t.Fatal("backoff ignored"); return nil })
+	worked, err = s.publishOne(ctx, func(string, []byte) error { t.Fatal("backoff ignored"); return nil })
 	if err != nil || worked {
 		t.Fatal(worked, err)
 	}
@@ -323,7 +323,7 @@ func TestStoreIdempotencyQuotasAndRetries(t *testing.T) {
 	}
 	publicationAt(t, s, key, 0)
 }
-func TestStorePublisherSerializationAndRestartReads(t *testing.T) {
+func TestStoreTransactionSerializationAndRestartReads(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 	_, a := invited(t, s, true)
@@ -344,7 +344,7 @@ func TestStorePublisherSerializationAndRestartReads(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := s.PublishOne(ctx, func(key string, data []byte) error {
+			_, err := s.publishOne(ctx, func(key string, data []byte) error {
 				if active.Add(1) != 1 {
 					t.Error("concurrent publishers")
 				}
@@ -365,7 +365,7 @@ func TestStorePublisherSerializationAndRestartReads(t *testing.T) {
 	if err := s.Recover(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.PublishOne(ctx, p.Write); err != nil {
+	if _, err := s.PublishOne(ctx, p); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()

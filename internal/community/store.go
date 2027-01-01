@@ -75,7 +75,8 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 }
 func (s *Store) Close() { s.pool.Close() }
 func (s *Store) begin(ctx context.Context) (pgx.Tx, error) {
-	tx, err := s.pool.Begin(ctx)
+	// Advisory-lock acquisition must not pin a snapshot before the previous writer commits.
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return nil, err
 	}
@@ -277,6 +278,47 @@ func (s *Store) Recover(ctx context.Context) error {
 	}
 	return tx.Commit(ctx)
 }
+
+// Reconcile rebuilds managed publications from the database; all other writers and
+// snapshot captures must be stopped before this destructive offline operation.
+func (s *Store) Reconcile(ctx context.Context, publisher *Publisher) error {
+	return publisher.withLock(func() error {
+		keys, err := publisher.managedKeys()
+		if err != nil {
+			return err
+		}
+		if err := s.enqueueReconciliation(ctx, keys); err != nil {
+			return err
+		}
+		for {
+			worked, err := s.publishOne(ctx, publisher.writeLocked)
+			if err != nil || !worked {
+				return err
+			}
+		}
+	})
+}
+
+func (s *Store) enqueueReconciliation(ctx context.Context, keys []string) error {
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := enqueueAll(ctx, tx); err != nil {
+		return err
+	}
+	for _, key := range keys {
+		if err := enqueue(ctx, tx, key); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(ctx, "UPDATE ss_jobs SET attempts=0,available_at=now()"); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 func canonicalDocument(raw []byte) (annotation, []byte, error) {
 	var doc annotation
 	if _, err := v1.Validate(raw); err != nil {
@@ -475,7 +517,18 @@ func (s *Store) Moderate(ctx context.Context, a Actor, id, action, reason string
 	}
 	return tx.Commit(ctx)
 }
-func (s *Store) PublishOne(ctx context.Context, write func(string, []byte) error) (bool, error) {
+func (s *Store) PublishOne(ctx context.Context, publisher *Publisher) (worked bool, err error) {
+	// The filesystem lock must outlive the transaction, even if its connection dies.
+	err = publisher.withLock(func() error {
+		var publishErr error
+		worked, publishErr = s.publishOne(ctx, publisher.writeLocked)
+		return publishErr
+	})
+	return worked, err
+}
+
+// Real filesystem writes require the caller to hold the publication lock.
+func (s *Store) publishOne(ctx context.Context, write func(string, []byte) error) (bool, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return false, err

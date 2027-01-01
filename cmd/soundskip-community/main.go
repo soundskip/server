@@ -29,7 +29,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 	addr := flags.String("addr", "127.0.0.1:8081", "HTTP listen address")
 	dir := flags.String("publish-dir", "", "flat v1 publication directory (required for serving)")
 	writes := flags.Bool("enable-writes", false, "enable invited private-alpha contribution API")
-	admin := flags.String("admin", "", "local operation: migrate, invite, bootstrap, grant, disable, recover")
+	admin := flags.String("admin", "", "local operation: migrate, invite, bootstrap, grant, disable, recover, reconcile")
+	offline := flags.Bool("offline", false, "confirm all writers and captures are stopped for destructive reconciliation")
 	id := flags.String("contributor", "", "contributor ID for grant")
 	trusted := flags.Bool("trusted", false, "grant trusted corroboration eligibility")
 	administrator := flags.Bool("administrator", false, "grant moderation authority")
@@ -40,8 +41,17 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected positional arguments")
 	}
-	if *admin == "" && *dir == "" {
+	if (*admin == "" || *admin == "reconcile") && *dir == "" {
 		return fmt.Errorf("-publish-dir is required")
+	}
+	if *admin == "reconcile" && !*offline {
+		return fmt.Errorf("-admin reconcile requires -offline; stop all writers and captures first")
+	}
+	if *offline && *admin != "reconcile" {
+		return fmt.Errorf("-offline requires -admin reconcile")
+	}
+	if *admin == "reconcile" && *writes {
+		return fmt.Errorf("-admin reconcile cannot enable writes")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -92,6 +102,13 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return store.Disable(ctx, *id, *disabled)
 	case "recover":
 		return store.Recover(ctx)
+	case "reconcile":
+		publisher, err := community.NewPublisher(*dir)
+		if err != nil {
+			return err
+		}
+		defer publisher.Close()
+		return store.Reconcile(ctx, publisher)
 	case "":
 	default:
 		return fmt.Errorf("unknown -admin operation")

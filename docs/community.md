@@ -136,7 +136,27 @@ Within the lock, updates stage `.publish-<32-lowercase-hex-nonce>` files, fsync 
 
 After a crash, stop all publishers and captures before inspecting a surviving lock. Establish that no owner remains, review interrupted work and ownership, remove orphan `.publish-*` files and the empty `.soundskip-publish.lock` directory, then run recovery and restart. Never remove a live lock. Retaining a stale lock requires operator attention but prevents capture of an interrupted mutation.
 
-PostgreSQL stores publication work in the same transaction as contributions, votes, reports, trust changes, and moderation. A global database publication lock serializes writers across processes; each job computes current state while holding that lock. A failed filesystem operation retains retry state. Crashes between rename and database acknowledgement replay the same current state safely. Startup enqueues all known episode keys, including keys whose last accepted break was removed. `-admin recover` also requests reconciliation. PostgreSQL remains the private source of truth; back it up securely along with any required audit-retention policy. Filesystem deletion is an eventual publication change, not erasure of private evidence or already distributed copies.
+PostgreSQL stores publication work in the same transaction as contributions, votes, reports, trust changes, and moderation. Each publisher acquires the filesystem lock before opening its database transaction or reading publication state, then acquires the global database advisory transaction lock. It releases the filesystem lock only after publication and database commit or rollback. Losing a database connection therefore cannot let another publisher write concurrently with a stale writer. Transactions explicitly use read committed isolation, regardless of the database's configured default, so reads after advisory-lock acquisition see the previous writer's commit. No database-lock holder waits for a filesystem lock.
+
+A failed filesystem operation retains retry state. Crashes between rename and database acknowledgement replay current state. Startup and `-admin recover` enqueue keys known to the database, including keys whose last accepted break was removed. These operations do not inspect the publication directory or remove orphan files left by a database restore.
+
+### Offline reconciliation after restore
+
+A restored database may no longer know every published key. Keep restored publications and downstream distribution offline until reconciliation completes; otherwise stale annotations can remain available. This operation overwrites or deletes managed files to match the current database. Use a dedicated publication directory: every regular file named exactly `{64-lowercase-hex-episodeKey}.json` is managed, including malformed documents. Other names are untouched. A managed name that is a symlink, directory, or other nonregular entry causes an error before reconciliation starts; inspect it manually.
+
+1. Stop every community writer, database administrator changing annotation state, snapshot capture, sync/edge distributor, and reader serving this directory. Back up the database and publication directory privately. Verify the database URL and publication path belong together.
+2. Inspect any stale lock and temporary files using the crash procedure above. Never remove a live lock.
+3. With `SOUNDSKIP_DATABASE_URL` set privately, run:
+
+   ```sh
+   go run ./cmd/soundskip-community -admin reconcile -offline -publish-dir /path/to/publications
+   ```
+
+4. Require successful completion before restarting services. Verify expected GET results and deletions, then generate and distribute a fresh snapshot. Existing distributed copies are not erased by local reconciliation.
+
+`-offline` confirms the operator has stopped these services; it does not stop them automatically. The command holds the filesystem lock throughout directory inspection, durable enqueue, publication, and transaction completion. It enqueues both managed filenames and database keys, resets pending retries, and drains them. Unknown or unsupported keys are unpublished; supported keys are rebuilt. On failure, keep services stopped, correct the cause, and rerun the same command. Committed jobs retain unfinished work, and replay is idempotent. This is an explicit destructive operator action, never a startup or `-admin recover` side effect.
+
+PostgreSQL remains the private source of truth; back it up securely along with any required audit-retention policy. Filesystem deletion is an eventual publication change, not erasure of private evidence or already distributed copies.
 
 Serve an existing publication directory without a DSN or write API:
 
@@ -154,4 +174,4 @@ go vet ./...
 SOUNDSKIP_TEST_DATABASE_URL='postgresql:///soundskip_test?host=/private/test/socket' go test ./internal/community -count=1
 ```
 
-Database tests require a disposable dedicated PostgreSQL database and create fresh random schemas. They exercise invite exchange/scoping, concurrent idempotency, shifted-reference corroboration, distinct breaks and conflicts, report review, stale privilege rejection, trust revocation, quotas, durable retries/recovery, serialized publishers, and reads after database closure. Local verification uses PostgreSQL 18 initialized with `initdb -A trust` under a private 0700 temporary directory, `listen_addresses=''`, and a private Unix socket; it never exposes a TCP listener. The cluster is stopped and deleted after checks. CI uses a PostgreSQL 18 service and runs `go test -race ./...` on hosted Linux. The local ARM environment cannot run the race detector. Docker smoke checks run in CI; Docker was unavailable for local verification. Never run tests against live annotation data.
+Database tests require a disposable dedicated PostgreSQL database and create fresh random schemas. They exercise invite exchange/scoping, concurrent idempotency, shifted-reference corroboration, distinct breaks and conflicts, report review, stale privilege rejection, trust revocation, quotas, durable retries/recovery, filesystem-lock ordering and connection-loss serialization across independent publishers, explicit read committed isolation under a repeatable-read default, offline restore reconciliation (including orphan deletion and retraction), unrelated-file preservation, and reads after database closure. Local verification uses PostgreSQL 18 initialized with `initdb -A trust` under a private 0700 temporary directory, `listen_addresses=''`, and a private Unix socket; it never exposes a TCP listener. The cluster is stopped and deleted after checks. CI uses a PostgreSQL 18 service and runs `go test -race ./...` on hosted Linux. The local ARM environment cannot run the race detector. Docker smoke checks run in CI; Docker was unavailable for local verification. Never run tests against live annotation data.

@@ -40,10 +40,7 @@ func NewPublisher(dir string) (*Publisher, error) {
 }
 func (p *Publisher) Close() error { return p.root.Close() }
 
-func (p *Publisher) Write(key string, data []byte) (result error) {
-	if !keyPattern.MatchString(key) {
-		return fmt.Errorf("invalid publication key")
-	}
+func (p *Publisher) withLock(action func() error) (result error) {
 	if err := p.root.Mkdir(".soundskip-publish.lock", 0700); err != nil {
 		return fmt.Errorf("publication directory locked or unavailable: %w", err)
 	}
@@ -52,6 +49,17 @@ func (p *Publisher) Write(key string, data []byte) (result error) {
 			result = err
 		}
 	}()
+	return action()
+}
+
+func (p *Publisher) Write(key string, data []byte) error {
+	return p.withLock(func() error { return p.writeLocked(key, data) })
+}
+
+func (p *Publisher) writeLocked(key string, data []byte) error {
+	if !keyPattern.MatchString(key) {
+		return fmt.Errorf("invalid publication key")
+	}
 	if data == nil {
 		if err := p.root.Remove(key + ".json"); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -94,6 +102,34 @@ func (p *Publisher) Write(key string, data []byte) (result error) {
 	}
 	return p.sync()
 }
+func (p *Publisher) managedKeys() ([]string, error) {
+	dir, err := p.root.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return nil, err
+	}
+	var keys []string
+	for _, entry := range entries {
+		key, ok := strings.CutSuffix(entry.Name(), ".json")
+		if !ok || !keyPattern.MatchString(key) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("managed publication is not a regular file: %s", entry.Name())
+		}
+		keys = append(keys, key)
+	}
+	return keys, nil
+}
+
 func (p *Publisher) sync() error {
 	f, err := p.root.Open(".")
 	if err != nil {
@@ -160,7 +196,7 @@ func (p *Publisher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 type PublicationQueue interface {
-	PublishOne(context.Context, func(string, []byte) error) (bool, error)
+	PublishOne(context.Context, *Publisher) (bool, error)
 }
 
 func RunPublisher(ctx context.Context, queue PublicationQueue, publisher *Publisher, onError func(error)) {
@@ -171,7 +207,7 @@ func RunPublisher(ctx context.Context, queue PublicationQueue, publisher *Publis
 			return
 		}
 		attempt, cancel := context.WithTimeout(ctx, 30*time.Second)
-		worked, err := queue.PublishOne(attempt, publisher.Write)
+		worked, err := queue.PublishOne(attempt, publisher)
 		cancel()
 		if err != nil && ctx.Err() == nil && onError != nil {
 			onError(err)
