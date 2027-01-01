@@ -22,7 +22,7 @@ services:
     ports: ["127.0.0.1:8081:8081"]
     volumes:
       - resolved:/data
-    networks: [database]
+    networks: [default, database]
 
   postgres:
     image: postgres:18-alpine
@@ -43,6 +43,7 @@ services:
     networks: [database]
 
 networks:
+  default:
   database:
     internal: true
 

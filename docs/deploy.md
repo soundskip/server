@@ -64,8 +64,10 @@ The mirror has no database or contribution credentials.
 ## Standalone private community
 
 `compose.community.yaml` is independent of the mirror example. PostgreSQL has
-no host port and uses an internal Docker network. Writes stay disabled until
-you explicitly opt in.
+no host port and uses only an internal Docker network. The community service
+also joins a regular bridge network so Docker can publish its loopback HTTP
+port; an internal-only network does not support that publication. Writes stay
+disabled until you explicitly opt in.
 
 Create private credentials outside the checkout. This setup command requires
 Python 3 and generates a fresh password; it refuses to overwrite existing files:
@@ -125,12 +127,15 @@ again to disable the write API and publisher. See
 after a database restore; ordinary startup recovery cannot remove orphan files.
 
 The community service publishes flat resolved v1 files. To produce a distribution
-snapshot from the same volume:
+snapshot from the same volume. Stop the community publisher during capture to
+avoid competing for its publication lock:
 
 ```sh
+docker compose -f compose.community.yaml stop community
 docker compose -f compose.community.yaml run --rm --no-deps \
   --entrypoint /soundskip-sync community publish \
   -source /data/resolved -root /data/distribution
+docker compose -f compose.community.yaml start community
 ```
 
 This is a one-shot capture, not a recurring distribution job. The community

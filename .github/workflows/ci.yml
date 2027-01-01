@@ -170,6 +170,8 @@ jobs:
           else:
               raise AssertionError('synthetic publication did not appear')
           PY
+          # Stop the publisher so capture cannot race its source lock.
+          docker compose -f compose.community.yaml stop community
           docker compose -f compose.community.yaml run --rm --no-deps \
             --entrypoint /soundskip-sync community publish \
             -source /data/resolved -root /data/distribution
@@ -203,6 +205,19 @@ jobs:
           for name in ('mirror.json', 'offline-mirror.json'):
               assert json.loads((root / name).read_text()) == expected
           PY
+      - name: Diagnose Docker smoke failure
+        if: failure()
+        run: |
+          containers=$(docker ps --all --quiet --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME" 2>/dev/null || true)
+          for container in $containers soundskip-origin soundskip-smoke; do
+            docker inspect --format \
+              '{{.Name}} status={{.State.Status}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} exit={{.State.ExitCode}} restarts={{.RestartCount}} ports={{json .NetworkSettings.Ports}} networks={{range $name, $network := .NetworkSettings.Networks}}{{$name}} {{end}}' \
+              "$container" 2>/dev/null || true
+          done
+          networks=$(docker network ls --quiet --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME" 2>/dev/null || true)
+          for network in $networks; do
+            docker network inspect --format '{{.Name}} internal={{.Internal}}' "$network" || true
+          done
       - name: Clean up Docker smoke resources
         if: always()
         run: |
