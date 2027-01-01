@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -33,6 +34,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, validate 
 	}
 	flags := flag.NewFlagSet("soundskip-sync "+args[0], flag.ContinueOnError)
 	flags.SetOutput(stderr)
+
 	switch args[0] {
 	case "publish":
 		source := flags.String("source", "", "flat directory of resolved v1 KEY.json files (required)")
@@ -57,40 +59,25 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, validate 
 		interval := flags.Duration("interval", 0, "repeat interval; zero runs once")
 		timeout := flags.Duration("timeout", 10*time.Minute, "maximum duration of one synchronization")
 		attempts := flags.Int("attempts", 3, "maximum requests per artifact, in [1, 5]")
+		addr := flags.String("addr", "", "also serve HTTP at this address (requires a nonzero -interval)")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
-		if *upstream == "" || *root == "" || flags.NArg() != 0 || (*interval != 0 && (*interval < time.Second || *interval > 24*time.Hour)) || *attempts < 1 || *attempts > 5 || *timeout < time.Millisecond || *timeout > time.Hour {
-			return fmt.Errorf("usage: soundskip-sync mirror -upstream URL -root DIRECTORY [-interval 1s..24h] [-timeout 1ms..1h] [-attempts 1..5]")
+		if *upstream == "" || *root == "" || flags.NArg() != 0 || (*interval != 0 && (*interval < time.Second || *interval > 24*time.Hour)) || *attempts < 1 || *attempts > 5 || *timeout < time.Millisecond || *timeout > time.Hour || (*addr != "" && *interval == 0) {
+			return fmt.Errorf("usage: soundskip-sync mirror -upstream URL -root DIRECTORY [-interval 1s..24h] [-timeout 1ms..1h] [-attempts 1..5] [-addr ADDRESS]")
 		}
 		if validate == nil {
 			return fmt.Errorf("document validator is required")
 		}
 		options := distribution.MirrorOptions{Upstream: *upstream, Root: *root, Validate: validate, Attempts: *attempts, Timeout: *timeout}
-		for {
-			pointer, err := distribution.MirrorOnce(ctx, options)
-			if err != nil {
-				if ctx.Err() != nil {
-					return nil
-				}
-				if *interval == 0 {
-					return err
-				}
-				fmt.Fprintf(stderr, "synchronization failed: %v\n", err)
-			} else if err := json.NewEncoder(stdout).Encode(pointer); err != nil {
-				return err
-			}
-			if *interval == 0 {
-				return nil
-			}
-			timer := time.NewTimer(*interval)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return nil
-			case <-timer.C:
-			}
+		if *addr == "" {
+			return mirror(ctx, options, *interval, stdout, stderr)
 		}
+		listener, err := net.Listen("tcp", *addr)
+		if err != nil {
+			return err
+		}
+		return mirrorAndServe(ctx, options, *interval, listener, stdout, stderr)
 	case "serve":
 		root := flags.String("root", "", "publication or mirror directory (required)")
 		addr := flags.String("addr", "127.0.0.1:8081", "HTTP listen address")
@@ -100,32 +87,83 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, validate 
 		if *root == "" || flags.NArg() != 0 {
 			return fmt.Errorf("usage: soundskip-sync serve -root DIRECTORY [-addr 127.0.0.1:8081]")
 		}
-		server := &http.Server{
-			Addr:              *addr,
-			Handler:           distribution.NewHandler(*root),
-			ReadHeaderTimeout: 5 * time.Second,
-			ReadTimeout:       5 * time.Second,
-			WriteTimeout:      15 * time.Second,
-			IdleTimeout:       60 * time.Second,
-			MaxHeaderBytes:    8 << 10,
+		listener, err := net.Listen("tcp", *addr)
+		if err != nil {
+			return err
 		}
-		done := make(chan struct{})
-		defer close(done)
-		go func() {
-			select {
-			case <-ctx.Done():
-				shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cancel()
-				_ = server.Shutdown(shutdown)
-			case <-done:
-			}
-		}()
-		err := server.ListenAndServe()
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
-		}
-		return err
+		return serve(ctx, *root, listener)
 	default:
 		return fmt.Errorf("unknown command %q; use publish, mirror, or serve", args[0])
 	}
+}
+
+func mirror(ctx context.Context, options distribution.MirrorOptions, interval time.Duration, stdout, stderr io.Writer) error {
+	for {
+		pointer, err := distribution.MirrorOnce(ctx, options)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			if interval == 0 {
+				return err
+			}
+			fmt.Fprintf(stderr, "synchronization failed: %v\n", err)
+		} else if err := json.NewEncoder(stdout).Encode(pointer); err != nil {
+			return err
+		}
+		if interval == 0 {
+			return nil
+		}
+		timer := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil
+		case <-timer.C:
+		}
+	}
+}
+
+func mirrorAndServe(ctx context.Context, options distribution.MirrorOptions, interval time.Duration, listener net.Listener, stdout, stderr io.Writer) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	mirrored := make(chan error, 1)
+	go func() {
+		mirrored <- mirror(ctx, options, interval, stdout, stderr)
+		cancel()
+	}()
+	err := serve(ctx, options.Root, listener)
+	cancel()
+	mirrorErr := <-mirrored
+	if err != nil {
+		return err
+	}
+	return mirrorErr
+}
+
+func serve(ctx context.Context, root string, listener net.Listener) error {
+	server := &http.Server{
+		Handler:           distribution.NewHandler(root),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       5 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    8 << 10,
+	}
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-ctx.Done():
+			shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = server.Shutdown(shutdown)
+		case <-done:
+		}
+	}()
+	err := server.Serve(listener)
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
 }

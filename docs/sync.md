@@ -19,11 +19,25 @@ go build -o soundskip-sync ./cmd/soundskip-sync
   -root ./mirror -interval 1m -timeout 10m -attempts 3
 ./soundskip-sync serve -root ./mirror -addr 127.0.0.1:8082
 
+# Synchronize and serve in one process (or one scratch container).
+./soundskip-sync mirror -upstream https://trusted.example/distribution \
+  -root ./mirror -interval 1m -timeout 30s -addr 127.0.0.1:8082
+
 # A mirror is also a complete upstream for another independent host.
 ./soundskip-sync mirror -upstream http://127.0.0.1:8082 -root ./second-mirror
 ```
 
 Commands print the active pointer as one JSON line after each successful publication or synchronization. A once-only mirror exits with an error on failure. Recurring mode reports errors to stderr, preserves the last active generation, and retries at the configured interval. Interrupt or SIGTERM stops the loop; the HTTP server allows a bounded graceful shutdown. The repeat interval must be between one second and 24 hours. A synchronization timeout must be between one millisecond and one hour; the default is ten minutes. Artifact attempts must be between one and five; the default is three.
+
+Adding `mirror -addr ADDRESS` starts the HTTP listener alongside recurring
+synchronization; it requires a nonzero `-interval`. Reads remain available from
+the last verified snapshot while upstream requests are slow or unavailable,
+including after restart. Before its first successful synchronization, playback
+returns 404 for an absent snapshot or 503 for an unavailable root. Bind failures abort before synchronization begins.
+Cancellation stops both activities, and a terminal HTTP or output-write error
+stops the other activity. The default without `-addr` remains sync-only; the
+separate `serve` command remains read-only. See the
+[one-container Compose example](deploy.md#database-free-mirror).
 
 The package accepts a `Validator func([]byte) (string, error)` and requires the returned episode key to match the manifest and source filename. The CLI uses `soundskip/server/internal/v1.Validate` from the community component; distribution does not maintain a second annotation validator. Tests can inject a validator, and a nil validator fails closed.
 
