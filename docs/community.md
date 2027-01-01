@@ -1,6 +1,12 @@
 # Private community alpha
 
-The community service stores invited contributors' observations in PostgreSQL and publishes conservative v1 annotation files. It accepts JSON metadata, never audio. Use only authorized synthetic annotations during this alpha. Do not invite public contributions, publish private evidence, or infer a community data license from the code license. Consent, retention policy, and annotation licensing remain launch blockers.
+The community service stores invited contributors' observations in PostgreSQL and publishes conservative v1 annotation files. It accepts JSON metadata, never audio. Use only authorized synthetic annotations during this alpha. Do not invite public contributions, publish private evidence, or infer a community data license from the code license.
+
+The [community contribution and privacy policy, version 1](community-data.md)
+governs data handling. Public intake still requires separate approval,
+contribution rights, explicit versioned opt-in, and defined retention/deletion
+schedules. The current API does not implement that opt-in or a public-field
+preview; invitation redemption is not consent to public redistribution.
 
 ## Local setup
 

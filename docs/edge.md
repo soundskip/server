@@ -2,7 +2,7 @@
 
 `soundskip-upload` copies a completed distribution snapshot into an S3-compatible bucket, including Cloudflare R2. The optional Worker serves playback and mirror artifacts from that bucket without a database or a playback origin. Neither component uploads audio or private contribution evidence.
 
-This infrastructure is experimental. Keep writes private to invited participants using their own authorized synthetic annotations. Publication of community data, public writes, and a public service launch require separate owner approval. The commands below are operator templates, not deployment instructions that have been executed.
+This infrastructure is experimental. Keep writes private to invited participants using their own authorized synthetic annotations. Follow the [community contribution and privacy policy, version 1](community-data.md). Publication of community data, public writes, and a public service launch require separate owner approval. The commands below are operator templates, not deployment instructions that have been executed.
 
 ## Upload
 

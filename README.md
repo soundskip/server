@@ -30,8 +30,9 @@ Expect HTTP 200 with `Content-Type: application/json` and the document in
 - [v1 clients, identity, and validation profiles](docs/v1.md); the
   [SDK](https://github.com/soundskip/sdk) performs local audio matching.
 - [Private community setup, contributor commands, and recovery](docs/community.md).
-- [Draft contribution and privacy terms](docs/community-data.md): no terms or
-  community data license have been approved.
+- [Community contribution and privacy policy, version 1](docs/community-data.md):
+  governing data boundaries and opt-in requirements; public intake remains
+  unapproved and contribution rights remain undecided.
 - [Snapshot publishing, database-free mirrors, and retention](docs/sync.md).
 - [Docker and private homelab deployment](docs/deploy.md), including the
   [static v0 Docker command](docs/deploy.md#static-v0-server).
