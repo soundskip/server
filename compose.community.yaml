@@ -1,0 +1,55 @@
+services:
+  community:
+    build: .
+    image: soundskip-server:local
+    entrypoint: ["/soundskip-community"]
+    command:
+      - -publish-dir
+      - /data/resolved
+      - -addr
+      - :8081
+      - -enable-writes=${SOUNDSKIP_ENABLE_WRITES:-false}
+    env_file:
+      - ${SOUNDSKIP_COMMUNITY_ENV_FILE:?Set an absolute path to the private DSN env file}
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports: ["127.0.0.1:8081:8081"]
+    volumes:
+      - resolved:/data
+    networks: [database]
+
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: soundskip
+      POSTGRES_DB: soundskip
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    secrets: [postgres_password]
+    volumes:
+      - postgres:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U soundskip -d soundskip"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+    restart: unless-stopped
+    networks: [database]
+
+networks:
+  database:
+    internal: true
+
+volumes:
+  resolved:
+  postgres:
+
+secrets:
+  postgres_password:
+    file: ${SOUNDSKIP_POSTGRES_PASSWORD_FILE:?Set an absolute path to the private PostgreSQL password file}

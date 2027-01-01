@@ -40,15 +40,18 @@ docker run --rm --name soundskip-server \
 Use the quick-start curl command in another terminal. Stop with
 `docker stop soundskip-server`.
 
-The image contains only the static server binary and runs as UID/GID
-`65532:65532`. It listens on `:8080` inside the container; the command publishes
+The scratch image contains `soundskip-server`, `soundskip-community`,
+`soundskip-ctl`, `soundskip-sync`, and CA certificates for outbound HTTPS.
+All commands run as UID/GID `65532:65532`. It listens on `:8080` inside the container; the command publishes
 only to host loopback. The image contains no annotations. Replace
 `$PWD/examples` with an existing absolute directory whose files are readable
 by that UID and whose directories are searchable. Keep the bind mount
 read-only. Restart the container after changing annotations.
 
-The final image has no shell or health-check utility. CI builds the image and
-checks the demo response over HTTP from the host.
+The final image has no shell or health-check utility. For a database-free,
+one-container mirror or a standalone private community service with PostgreSQL,
+use the [homelab deployment examples](docs/deploy.md). CI checks both examples
+with synthetic metadata and a local upstream, alongside the static v0 smoke.
 
 ## API
 
