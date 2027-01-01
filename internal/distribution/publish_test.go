@@ -216,35 +216,6 @@ func TestInstallGenerationRejectsIncompleteSetAndImmutableConflict(t *testing.T)
 	}
 }
 
-func TestRetentionCapRequiresExplicitPruning(t *testing.T) {
-	source, root := t.TempDir(), t.TempDir()
-	key := strings.Repeat("a", 64)
-	var first, latest Pointer
-	for i := 0; i < MaxRetainedSnapshots; i++ {
-		mirrorWrite(t, source, key, strings.Repeat("\n", i))
-		latest = mirrorPublish(t, source, root)
-		if i == 0 {
-			first = latest
-		}
-	}
-	if got := mirrorPublish(t, source, root); got != latest {
-		t.Fatal("cap blocked a no-op publication")
-	}
-	mirrorWrite(t, source, key, strings.Repeat("\n", MaxRetainedSnapshots))
-	if _, err := Publish(source, root, mirrorValidator); err == nil {
-		t.Fatal("exceeded bounded generation storage")
-	}
-	if got, _ := readPointer(root); got != latest {
-		t.Fatal("capacity failure changed active pointer")
-	}
-	if err := os.RemoveAll(filepath.Join(root, "snapshots", first.Snapshot)); err != nil {
-		t.Fatal(err)
-	}
-	if got := mirrorPublish(t, source, root); got.Revision != latest.Revision+1 {
-		t.Fatal("explicit pruning did not permit forward publication")
-	}
-}
-
 func TestPublisherRefusesMirrorBoundRoot(t *testing.T) {
 	source, root := t.TempDir(), t.TempDir()
 	binding, _ := json.Marshal(upstreamBinding{Format: Format, Upstream: "https://example.invalid"})

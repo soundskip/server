@@ -127,6 +127,10 @@ func MirrorOnce(ctx context.Context, options MirrorOptions) (Pointer, error) {
 		return zero, err
 	}
 
+	if previousErr == nil && next.Revision == previous.Revision+1 && manifest.Parent != previous.Snapshot {
+		return zero, fmt.Errorf("conflicting parent at revision %d", next.Revision)
+	}
+
 	var local Manifest
 	incremental := false
 	if previousErr == nil && manifest.Parent == previous.Snapshot {
@@ -138,7 +142,7 @@ func MirrorOnce(ctx context.Context, options MirrorOptions) (Pointer, error) {
 			incremental = true
 		}
 	}
-	// A full snapshot remains usable after a missed parent or local corruption.
+	// Missing local files permit recovery, but a known history conflict does not.
 	docs := make(map[string][]byte, len(manifest.Entries))
 	oldEntries := make(map[string]Entry, len(local.Entries))
 	if incremental || (previousErr == nil && previous == next) {
