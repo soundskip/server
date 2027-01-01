@@ -74,6 +74,9 @@ func Publish(ctx context.Context, store Store, opts Options) (Result, error) {
 		if p.Revision > c.pointer.Revision || (p.Revision == c.pointer.Revision && p != c.pointer) {
 			return result, errors.New("remote revision would roll back or fork")
 		}
+		if c.pointer.Revision == p.Revision+1 && c.parent != p.Snapshot {
+			return result, errors.New("remote snapshot differs from immediate parent")
+		}
 		if previous.ETag == "" {
 			return result, errors.New("remote pointer has no ETag")
 		}

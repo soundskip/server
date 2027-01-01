@@ -63,6 +63,7 @@ type artifact struct {
 }
 type captured struct {
 	pointer      Pointer
+	parent       string
 	pointerBytes []byte
 	artifacts    []artifact
 	directory    string
@@ -291,6 +292,7 @@ func capture(root string) (_ *captured, err error) {
 	if m.Format != Format || m.Revision != p.Revision || !validEntries(m.Entries) || !hexKey.MatchString(m.ChangesSHA256) || m.ChangesSize < 1 || m.ChangesSize > MetadataLimit || !validParent(m.Parent, p.Revision) {
 		return nil, errors.New("invalid manifest")
 	}
+	c.parent = m.Parent
 	cb, err := add(base+"changes.json", m.ChangesSize, m.ChangesSHA256, MetadataLimit)
 	if err != nil {
 		return nil, err
@@ -346,7 +348,7 @@ func validParent(parent string, revision int64) bool {
 		return false
 	}
 	n, err := strconv.ParseInt(strings.SplitN(parent, "-", 2)[0], 10, 64)
-	return err == nil && n >= 1 && n < revision
+	return err == nil && n >= 1 && n == revision-1
 }
 
 func (c *captured) close() { _ = os.RemoveAll(c.directory) }
