@@ -16,7 +16,11 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
+    env:
+      COMPOSE_PROJECT_NAME: soundskip-ci
+      SOUNDSKIP_UPSTREAM: http://soundskip-origin:8080
+      SOUNDSKIP_ENABLE_WRITES: 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -25,23 +29,76 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Lint GitHub Actions workflow
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/ci.yml
+      - name: Test optional Cloudflare Worker
+        run: node --test deploy/cloudflare/*.test.mjs
+      - run: go mod download
+      - run: go mod verify
       - run: test -z "$(gofmt -l .)"
       - run: go vet ./...
-      - run: go test -race ./...
-      - name: Smoke test Docker image
+      - name: Prepare private synthetic database
+        timeout-minutes: 2
         run: |
-          docker build --tag soundskip-server:smoke .
-          test "$(docker image inspect --format '{{.Config.User}}' soundskip-server:smoke)" = '65532:65532'
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import secrets
+
+          root = pathlib.Path(os.environ['RUNNER_TEMP']) / 'soundskip-private'
+          root.mkdir(mode=0o700)
+          password = secrets.token_hex(32)
+          print(f'::add-mask::{password}')
+          files = {
+              'postgres_password': password + '\n',
+              'community.env': f'SOUNDSKIP_DATABASE_URL=postgres://soundskip:{password}@postgres:5432/soundskip?sslmode=disable\n',
+          }
+          for name, data in files.items():
+              path = root / name
+              path.write_text(data)
+              path.chmod(0o600)
+          with open(os.environ['GITHUB_ENV'], 'a') as env:
+              env.write(f'SOUNDSKIP_POSTGRES_PASSWORD_FILE={root / "postgres_password"}\n')
+              env.write(f'SOUNDSKIP_COMMUNITY_ENV_FILE={root / "community.env"}\n')
+          PY
+      - name: Validate Compose and start isolated PostgreSQL
+        timeout-minutes: 2
+        run: |
+          docker compose -f compose.yaml config --quiet
+          docker compose -f compose.community.yaml config --quiet
+          docker compose -f compose.community.yaml up -d --wait --wait-timeout 60 postgres
+          container=$(docker compose -f compose.community.yaml ps -q postgres)
+          address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$container")
+          password=$(tr -d '\n' < "$SOUNDSKIP_POSTGRES_PASSWORD_FILE")
+          printf 'SOUNDSKIP_TEST_DATABASE_URL=postgres://soundskip:%s@%s:5432/soundskip?sslmode=disable\n' \
+            "$password" "$address" >> "$GITHUB_ENV"
+      - run: go test -race ./...
+      - name: Smoke test static v0 Docker image
+        timeout-minutes: 3
+        run: |
+          docker build --tag soundskip-server:local .
+          test "$(docker image inspect --format '{{.Config.User}}' soundskip-server:local)" = '65532:65532'
+          for binary in soundskip-server soundskip-community; do
+            docker run --rm --read-only --entrypoint "/$binary" soundskip-server:local -h
+          done
+          docker run --rm --read-only --entrypoint /soundskip-ctl soundskip-server:local identity -h
+          docker run --rm --read-only --entrypoint /soundskip-sync soundskip-server:local mirror -h
+          docker run --rm --read-only --entrypoint /soundskip-upload soundskip-server:local -h
           cleanup() {
             docker logs soundskip-smoke || true
-            docker rm --force soundskip-smoke
+            docker rm --force soundskip-smoke || true
           }
           trap cleanup EXIT
           docker run --detach --name soundskip-smoke \
             --read-only --cap-drop ALL --security-opt no-new-privileges \
             --publish 127.0.0.1:8080:8080 \
             --mount "type=bind,src=$PWD/examples,dst=/annotations,readonly" \
-            soundskip-server:smoke
+            soundskip-server:local
+          docker cp soundskip-smoke:/etc/ssl/certs/ca-certificates.crt "$RUNNER_TEMP/ca-certificates.crt"
+          test -s "$RUNNER_TEMP/ca-certificates.crt"
           curl --fail --silent --show-error \
             --retry 5 --retry-all-errors --retry-delay 1 --retry-max-time 15 \
             --connect-timeout 2 --max-time 5 \
@@ -51,9 +108,122 @@ jobs:
           import json
           import sys
 
-          with open("examples/demo.json", encoding="utf-8") as source:
+          with open('examples/demo.json', encoding='utf-8') as source:
               expected = json.load(source)
-          with open(sys.argv[1], encoding="utf-8") as response:
-              actual = json.load(response)
-          assert actual == expected, (actual, expected)
+          with open(sys.argv[1], encoding='utf-8') as response:
+              assert json.load(response) == expected
           PY
+      - name: Smoke test private community and local mirror
+        timeout-minutes: 3
+        run: |
+          docker compose -f compose.community.yaml up -d --no-build --wait --wait-timeout 60 community
+          python3 - <<'PY'
+          import json
+          import subprocess
+          import time
+          import urllib.error
+          import urllib.request
+
+          base = 'http://127.0.0.1:8081'
+          document = json.load(open('examples/community/observation.json', encoding='utf-8'))
+          endpoint = '/v1/episodes/' + document['episodeKey'] + '/segments'
+
+          def admin(*args):
+              return subprocess.check_output([
+                  'docker', 'compose', '-f', 'compose.community.yaml', 'exec', '-T',
+                  'community', '/soundskip-community', *args,
+              ], timeout=10)
+
+          def request(path, data=None, credential=None):
+              headers = {'Content-Type': 'application/json'}
+              if credential:
+                  headers['Authorization'] = 'Bearer ' + credential
+              body = None if data is None else json.dumps(data).encode()
+              with urllib.request.urlopen(urllib.request.Request(base + path, body, headers), timeout=2) as response:
+                  return json.load(response)
+
+          for attempt in range(40):
+              try:
+                  request(endpoint)
+              except urllib.error.HTTPError as error:
+                  assert error.code == 404
+                  break
+              except urllib.error.URLError:
+                  time.sleep(0.25)
+          else:
+              raise AssertionError('community did not start')
+
+          for number in range(2):
+              invitation = json.loads(admin('-admin', 'invite'))['invite']
+              credential = request('/v1/community/credentials', {'invite': invitation})
+              admin('-admin', 'grant', '-contributor', credential['contributorId'], '-trusted')
+              request('/v1/community/observations', {
+                  'idempotencyKey': f'synthetic-docker-{number}', 'document': document,
+              }, credential['credential'])
+          for attempt in range(60):
+              try:
+                  assert request(endpoint) == document
+                  break
+              except urllib.error.HTTPError as error:
+                  assert error.code == 404
+                  time.sleep(0.25)
+          else:
+              raise AssertionError('synthetic publication did not appear')
+          PY
+          # Stop the publisher so capture cannot race its source lock.
+          docker compose -f compose.community.yaml stop community
+          docker compose -f compose.community.yaml run --rm --no-deps \
+            --entrypoint /soundskip-sync community publish \
+            -source /data/resolved -root /data/distribution
+          docker compose -f compose.yaml create --no-build mirror
+          docker run --detach --name soundskip-origin \
+            --network soundskip-ci_default --read-only --user 65532:65532 \
+            --cap-drop ALL --security-opt no-new-privileges \
+            --mount type=volume,src=soundskip-ci_resolved,dst=/data,readonly \
+            --entrypoint /soundskip-sync soundskip-server:local \
+            serve -root /data/distribution -addr :8080
+          docker compose -f compose.yaml up -d --no-build mirror
+          key=$(python3 -c 'import json; print(json.load(open("examples/community/observation.json"))["episodeKey"])')
+          curl --fail --silent --show-error \
+            --retry 40 --retry-all-errors --retry-delay 1 --retry-max-time 80 \
+            --connect-timeout 1 --max-time 2 \
+            "http://127.0.0.1:8080/v1/episodes/$key/segments" > "$RUNNER_TEMP/mirror.json"
+          docker rm --force soundskip-origin
+          docker compose -f compose.community.yaml stop community postgres
+          docker compose -f compose.yaml restart mirror
+          curl --fail --silent --show-error \
+            --retry 5 --retry-all-errors --retry-delay 1 --retry-max-time 15 \
+            --connect-timeout 1 --max-time 2 \
+            "http://127.0.0.1:8080/v1/episodes/$key/segments" > "$RUNNER_TEMP/offline-mirror.json"
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+
+          root = pathlib.Path(os.environ['RUNNER_TEMP'])
+          expected = json.load(open('examples/community/observation.json', encoding='utf-8'))
+          for name in ('mirror.json', 'offline-mirror.json'):
+              assert json.loads((root / name).read_text()) == expected
+          PY
+      - name: Diagnose Docker smoke failure
+        if: failure()
+        run: |
+          containers=$(docker ps --all --quiet --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME" 2>/dev/null || true)
+          for container in $containers soundskip-origin soundskip-smoke; do
+            docker inspect --format \
+              '{{.Name}} status={{.State.Status}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} exit={{.State.ExitCode}} restarts={{.RestartCount}} ports={{json .NetworkSettings.Ports}} networks={{range $name, $network := .NetworkSettings.Networks}}{{$name}} {{end}}' \
+              "$container" 2>/dev/null || true
+          done
+          networks=$(docker network ls --quiet --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME" 2>/dev/null || true)
+          for network in $networks; do
+            docker network inspect --format '{{.Name}} internal={{.Internal}}' "$network" || true
+          done
+      - name: Clean up Docker smoke resources
+        if: always()
+        run: |
+          docker compose -f compose.yaml logs --no-color || true
+          docker compose -f compose.community.yaml logs --no-color || true
+          docker rm --force soundskip-origin soundskip-smoke 2>/dev/null || true
+          docker compose -f compose.yaml down --volumes --remove-orphans || true
+          docker compose -f compose.community.yaml down --volumes --remove-orphans || true
+          rm -rf "$RUNNER_TEMP/soundskip-private"

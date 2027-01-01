@@ -1,10 +1,12 @@
 # Soundskip server
 
-Read-only HTTP API for local Soundskip annotation files, using only the Go standard library.
+Soundskip serves annotation metadata and accepts invited contributions. Audio stays local.
 
-This is the first end-to-end experiment, not a stable v1. It serves metadata for
-an unchanged-PCM anchor-matching experiment; it does not process audio or decide
-whether a listener should skip an ad.
+The experimental v1 service stores private evidence in PostgreSQL and publishes
+resolved files for database-free playback and mirrors. It does not process audio
+or decide whether a listener should skip an ad. The static v0 server remains
+unchanged. Public writes and community-data publication are not approved; use
+only invited participants' own authorized synthetic annotations.
 
 ## Quick start
 
@@ -23,79 +25,36 @@ curl --fail http://127.0.0.1:8080/v0/episodes/demo/segments
 Expect HTTP 200 with `Content-Type: application/json` and the document in
 [examples/demo.json](examples/demo.json). Stop the server with Ctrl-C.
 
-## Docker
+## Documentation
 
-Requires Docker Engine running Linux containers. Build and run locally; no
-registry account is needed:
+- [v1 clients, identity, and validation profiles](docs/v1.md); the
+  [SDK](https://github.com/soundskip/sdk) performs local audio matching.
+- [Private community setup, contributor commands, and recovery](docs/community.md).
+- [Draft contribution and privacy terms](docs/community-data.md): no terms or
+  community data license have been approved.
+- [Snapshot publishing, database-free mirrors, and retention](docs/sync.md).
+- [Docker and private homelab deployment](docs/deploy.md), including the
+  [static v0 Docker command](docs/deploy.md#static-v0-server).
+- [Optional S3/R2 upload and Cloudflare Worker](docs/edge.md).
+- [Static v0 API, annotation files, and limitations](docs/static.md).
 
-```sh
-docker build --tag soundskip-server:local .
-docker run --rm --name soundskip-server \
-  --read-only --cap-drop ALL --security-opt no-new-privileges \
-  --publish 127.0.0.1:8080:8080 \
-  --mount "type=bind,src=$PWD/examples,dst=/annotations,readonly" \
-  soundskip-server:local
-```
-
-Use the quick-start curl command in another terminal. Stop with
-`docker stop soundskip-server`.
-
-The image contains only the static server binary and runs as UID/GID
-`65532:65532`. It listens on `:8080` inside the container; the command publishes
-only to host loopback. The image contains no annotations. Replace
-`$PWD/examples` with an existing absolute directory whose files are readable
-by that UID and whose directories are searchable. Keep the bind mount
-read-only. Restart the container after changing annotations.
-
-The final image has no shell or health-check utility. CI builds the image and
-checks the demo response over HTTP from the host.
-
-## API
-
-The [Soundskip protocol](https://github.com/soundskip/protocol) is the source of
-truth for wire formats, validation rules, and conformance fixtures.
-
-`GET /v0/episodes/{episodeKey}/segments` returns the complete annotation document.
-The caller supplies the episode key; the server does not derive keys from URLs
-or GUIDs. Use the literal key in the path; percent-escaped keys are rejected.
-Query parameters are ignored.
-
-Unknown valid keys return 404. Malformed keys on the endpoint return 400.
-Other methods on a valid endpoint return 405 with `Allow: GET`, including HEAD
-and OPTIONS. Other routes return 404; there are no redirects or upload routes.
-
-## Annotation files
-
-`-dir` is required. At startup, the server loads only top-level, lowercase `.json`
-files from that directory, indexes them by their document's `episodeKey`, and
-keeps an in-memory snapshot. Filenames need not match keys. Other files and
-ordinary subdirectories are ignored. An empty directory is allowed.
-
-Any invalid annotation, duplicate episode key, `.json` symlink or non-regular
-file, read failure, or file larger than 1 MiB aborts startup before listening.
-Requests never read files. Restart after changing annotations. Use a trusted
-configuration directory; total snapshot size is not capped.
-
-## Limitations
-
-The server validates annotation syntax, not correspondence to audio. It does
-not resolve anchors, enforce segment ordering across an array, or verify matches.
-
-The default address is `127.0.0.1:8080`. There is no authentication or TLS; keep
-this experiment on a trusted local network. It has no database, write API,
-audio upload or hot reload.
+The [protocol](https://github.com/soundskip/protocol) defines the wire contract.
+All v1 components remain experimental. No audio upload is supported.
 
 ## Checks
 
+Requires Go and Node.js 24. PostgreSQL enables the optional database tests; use
+a disposable private database as described in [community checks](docs/community.md#checks).
+
 ```sh
-gofmt -w cmd internal
 go vet ./...
 go test ./...
+node --test deploy/cloudflare/*.test.mjs
 ```
 
-Tests cover the shared fixture and its deterministic PCM digests, validation
-failures, startup errors, HTTP responses, path rejection, symlink rejection,
-size limits, and concurrent reads from a snapshot after its source is removed.
+The required CI `check` job also checks Go formatting and workflow syntax with
+[actionlint](https://github.com/rhysd/actionlint), runs race tests against isolated
+PostgreSQL, and exercises Docker publication and offline mirror reads.
 
 ## License
 
