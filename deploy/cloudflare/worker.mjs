@@ -6,6 +6,8 @@ const MAX_DOCUMENT = 1 << 20;
 const MAX_ENTRIES = 10_000;
 const MAX_TOTAL = 256 << 20;
 const MAX_POINTER_TTL = 30;
+const MAX_PLAYBACK_RESULTS = 64;
+const MAX_PLAYBACK_BYTES = 4 << 20;
 const MAX_WRITE = MAX_DOCUMENT + 4096;
 const MAX_WRITE_RESPONSE = 64 << 10;
 const IO_TIMEOUT_MS = 10_000;
@@ -330,6 +332,41 @@ async function forwardWrite(request, env, path, fetchOrigin) {
 
 export function createWorker({ now = Date.now, fetchOrigin = (...args) => fetch(...args) } = {}) {
   const states = new WeakMap();
+  const playbackResults = new Set();
+  let playbackBytes = 0;
+
+  function matchesResult(result, storage, pointer, key) {
+    return result.bucket === storage.bucket && result.prefix === storage.prefix &&
+      result.snapshot === pointer.snapshot && result.key === key;
+  }
+
+  function cachedPlayback(storage, pointer, key) {
+    for (const result of playbackResults) {
+      if (!matchesResult(result, storage, pointer, key)) continue;
+      // A fresh pointer must still agree with the manifest size verified on the miss.
+      if (result.manifestSize !== pointer.manifestSize) unavailable();
+      playbackResults.delete(result);
+      playbackResults.add(result);
+      return result.bytes;
+    }
+    return null;
+  }
+
+  function rememberPlayback(storage, pointer, key, bytes) {
+    for (const result of playbackResults) {
+      if (matchesResult(result, storage, pointer, key)) {
+        playbackResults.delete(result);
+        playbackBytes -= result.bytes.length;
+      }
+    }
+    while (playbackResults.size >= MAX_PLAYBACK_RESULTS || playbackBytes + bytes.length > MAX_PLAYBACK_BYTES) {
+      const oldest = playbackResults.values().next().value;
+      playbackResults.delete(oldest);
+      playbackBytes -= oldest.bytes.length;
+    }
+    playbackResults.add({ ...storage, snapshot: pointer.snapshot, manifestSize: pointer.manifestSize, key, bytes });
+    playbackBytes += bytes.length;
+  }
 
   async function pinPointer(storage, ttl) {
     // Bucket bindings may contain independent publications under different prefixes.
@@ -409,10 +446,16 @@ export function createWorker({ now = Date.now, fetchOrigin = (...args) => fetch(
     const pin = await pinPointer(storage, pointerTTL(env));
     if (target.kind === "pointer") return jsonResponse(pin.bytes);
     const { pointer } = pin;
+    const cached = cachedPlayback(storage, pointer, target.key);
+    if (cached) {
+      assertFresh(pin);
+      return jsonResponse(cached);
+    }
     const { manifest } = await manifestFor(storage, pointer);
     assertFresh(pin);
     const bytes = await documentFor(storage, pointer.snapshot, manifest, target.key);
     assertFresh(pin);
+    rememberPlayback(storage, pointer, target.key, bytes);
     return jsonResponse(bytes);
   }
 

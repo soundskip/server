@@ -145,6 +145,137 @@ test("GET/HEAD expose only the distribution files and pinned playback bytes", as
   assert.ok(bucket.reads.every((key) => key === "current.json" || key.startsWith("snapshots/")));
 });
 
+test("hot playback skips manifest and document R2 reads, including after pointer refresh", async () => {
+  const generation = first();
+  const { request, bucket, advance, env } = setup([generation]);
+  for (let i = 0; i < 3; i++) {
+    const response = await request(playbackPath);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("Cache-Control"), "no-store");
+    const returned = new Uint8Array(await response.arrayBuffer());
+    assert.deepEqual(returned, document());
+    returned.fill(0);
+  }
+  assert.deepEqual(bucket.reads, ["current.json", generation.root + "manifest.json", generation.root + `documents/${KEY}.json`]);
+  advance(30_000);
+  assert.equal((await request(playbackPath)).status, 200);
+  assert.equal(bucket.reads.at(-1), "current.json");
+  assert.equal(bucket.reads.length, 4);
+  env.POINTER_TTL_SECONDS = "0";
+  for (let i = 0; i < 2; i++) assert.equal((await request(playbackPath)).status, 200);
+  assert.deepEqual(bucket.reads.slice(4), ["current.json", "current.json"]);
+});
+
+test("verified playback cache isolates bucket bindings and prefixes even for the same snapshot", async () => {
+  const generation = first();
+  const { request, worker, bucket, env } = setup([generation]);
+  assert.equal((await request(playbackPath)).status, 200);
+  const other = new Bucket(generation);
+  other.objects.set(generation.root + `documents/${KEY}.json`, bytes("corrupt"));
+  await assertError(await worker.fetch(new Request(ORIGIN + playbackPath), { PUBLICATIONS: other }), 503);
+  for (const [key, value] of generation.objects) bucket.objects.set(`private/${key}`, value);
+  bucket.objects.delete(`private/${generation.root}manifest.json`);
+  env.OBJECT_PREFIX = "private";
+  await assertError(await request(playbackPath), 503);
+  env.OBJECT_PREFIX = "";
+  const before = bucket.reads.length;
+  assert.equal((await request(playbackPath)).status, 200);
+  assert.equal(bucket.reads.length, before);
+});
+
+test("a refreshed pointer with a false manifest size cannot reuse a verified result", async () => {
+  const generation = first();
+  const { request, bucket, advance } = setup([generation]);
+  assert.equal((await request(playbackPath)).status, 200);
+  bucket.objects.set("current.json", json({ ...generation.pointer, manifestSize: generation.pointer.manifestSize + 1 }));
+  advance(30_000);
+  await assertError(await request(playbackPath), 503);
+});
+
+test("failed validations and missing coverage are retried rather than cached", async () => {
+  const generation = first();
+  const { request, bucket } = setup([generation]);
+  const manifestKey = generation.root + "manifest.json";
+  const documentKey = generation.root + `documents/${KEY}.json`;
+  bucket.objects.set(manifestKey, bytes("corrupt"));
+  await assertError(await request(playbackPath), 503);
+  bucket.objects.set(manifestKey, generation.objects.get(manifestKey));
+  bucket.objects.set(documentKey, bytes("corrupt"));
+  await assertError(await request(playbackPath), 503);
+  bucket.objects.delete(documentKey);
+  await assertError(await request(playbackPath), 503);
+  bucket.objects.set(documentKey, generation.objects.get(documentKey));
+  assert.equal((await request(playbackPath)).status, 200);
+  const missing = `/v1/episodes/${"c".repeat(64)}/segments`;
+  for (let i = 0; i < 2; i++) await assertError(await request(missing), 404);
+  assert.equal(bucket.reads.filter((key) => key === manifestKey).length, 6);
+  assert.equal(bucket.reads.filter((key) => key === documentKey).length, 3);
+});
+
+test("a playback read that exceeds pointer freshness does not populate the cache", async () => {
+  const generation = first();
+  const { request, bucket, advance } = setup([generation]);
+  bucket.hook = (key) => { if (key.endsWith(`/documents/${KEY}.json`)) advance(30_000); };
+  await assertError(await request(playbackPath), 503);
+  bucket.hook = null;
+  assert.equal((await request(playbackPath)).status, 200);
+  assert.equal(bucket.reads.filter((key) => key.endsWith(`/documents/${KEY}.json`)).length, 2);
+});
+
+test("playback LRU evicts at 64 results across all namespaces", async () => {
+  const documents = new Map(Array.from({ length: 65 }, (_, index) => {
+    const key = index.toString(16).padStart(64, "0");
+    return [key, document(key)];
+  }));
+  const generation = snapshot(1, documents);
+  const { request, bucket, env } = setup([generation]);
+  const path = (index) => `/v1/episodes/${index.toString(16).padStart(64, "0")}/segments`;
+  for (let i = 0; i < 64; i++) assert.equal((await request(path(i))).status, 200);
+  assert.equal((await request(path(0))).status, 200);
+  for (const [key, value] of generation.objects) bucket.objects.set(`other/${key}`, value);
+  env.OBJECT_PREFIX = "other";
+  assert.equal((await request(path(64))).status, 200);
+  env.OBJECT_PREFIX = "";
+  const before = bucket.reads.length;
+  assert.equal((await request(path(0))).status, 200);
+  assert.equal(bucket.reads.length, before);
+  bucket.objects.set(generation.root + "manifest.json", bytes("corrupt"));
+  await assertError(await request(path(1)), 503);
+  assert.equal(bucket.reads.length, before + 1);
+  bucket.objects.set(generation.root + "manifest.json", generation.objects.get(generation.root + "manifest.json"));
+  assert.equal((await request(path(1))).status, 200);
+  assert.equal(bucket.reads.length, before + 3);
+});
+
+test("playback cache retains at most 4 MiB of document bytes", async () => {
+  const documents = new Map(Array.from({ length: 5 }, (_, index) => {
+    const key = index.toString(16).padStart(64, "0");
+    const original = document(key);
+    const padded = new Uint8Array(1 << 20).fill(32);
+    padded.set(original);
+    return [key, padded];
+  }));
+  const { request, bucket } = setup([snapshot(1, documents)]);
+  for (const key of documents.keys()) assert.equal((await request(`/v1/episodes/${key}/segments`)).status, 200);
+  const before = bucket.reads.length;
+  const [firstKey, ...retainedKeys] = documents.keys();
+  for (const key of retainedKeys) assert.equal((await request(`/v1/episodes/${key}/segments`)).status, 200);
+  assert.equal(bucket.reads.length, before);
+  assert.equal((await request(`/v1/episodes/${firstKey}/segments`)).status, 200);
+  assert.equal(bucket.reads.length, before + 2);
+});
+
+test("8 MiB manifests are verified on misses but not retained or reread for hot playback", async () => {
+  const base = first();
+  const manifestBytes = new Uint8Array(8 << 20).fill(32);
+  manifestBytes.set(base.objects.get(base.root + "manifest.json"));
+  const generation = snapshot(1, new Map([[KEY, document()], [OTHER_KEY, document(OTHER_KEY)]]), null, { manifestBytes });
+  const { request, bucket } = setup([generation]);
+  assert.equal((await request(playbackPath)).status, 200);
+  assert.equal((await request(playbackPath)).status, 200);
+  assert.equal(bucket.reads.length, 3);
+});
+
 test("pointer hits never slide the TTL; pointer and playback HTTP responses never add downstream TTL", async () => {
   const one = first();
   const two = snapshot(2, new Map(), one);
@@ -159,6 +290,7 @@ test("pointer hits never slide the TTL; pointer and playback HTTP responses neve
     assert.equal((await pointer.json()).revision, 1);
   }
   assert.equal(bucket.reads.filter((key) => key === "current.json").length, 1);
+  assert.equal(bucket.reads.length, 3);
   advance(1000);
   await assertError(await request(playbackPath), 404);
   assert.equal(bucket.reads.filter((key) => key === "current.json").length, 2);
