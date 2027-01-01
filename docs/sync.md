@@ -2,7 +2,7 @@
 
 `soundskip-sync` publishes resolved v1 annotations, mirrors them without a database, and serves both playback documents and immutable distribution artifacts. Audio stays local. The existing `soundskip-server` v0 command is unchanged.
 
-Keep the write service private to invited participants using their own authorized synthetic annotations. This experiment does not authorize a public launch, public evidence export, or a community data license grant. Never publish credentials, private feed URLs, contribution records, or audio through a snapshot.
+Keep the write service private to invited participants using their own authorized synthetic annotations. Follow the [community contribution and privacy policy, version 1](community-data.md). This experiment does not authorize a public launch, public evidence export, or a community data license grant. Never publish credentials, private feed URLs, contribution records, or audio through a snapshot.
 
 ## Commands
 

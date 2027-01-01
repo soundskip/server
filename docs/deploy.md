@@ -5,9 +5,11 @@ Compose v2. No hosted database, object store, or account is required. The
 [snapshot protocol](sync.md) uses an optional trusted upstream; the
 [private community service](community.md) uses its own PostgreSQL container.
 
-Use only invited participants and authorized synthetic annotations. Consent,
-retention, and community data licensing remain unresolved. Do not enable public
-writes, launch a public service, or export private evidence.
+Use only invited participants and authorized synthetic annotations under the
+[community contribution and privacy policy, version 1](community-data.md).
+Public intake still requires explicit opt-in, defined retention/deletion
+schedules, and a contribution rights decision. Do not enable public writes,
+launch a public service, or export private evidence.
 
 ## Static v0 server
 
