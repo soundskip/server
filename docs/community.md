@@ -4,7 +4,7 @@ The community service stores invited contributors' observations in PostgreSQL an
 
 ## Local setup
 
-Requires Go 1.24 or later and PostgreSQL. Create a dedicated empty database with a role allowed to create its schema. Supply the DSN through the environment, not shell arguments or tracked configuration:
+Requires Go 1.25 or later and PostgreSQL. Create a dedicated empty database with a role allowed to create its schema. Supply the DSN through the environment, not shell arguments or tracked configuration:
 
 ```sh
 export SOUNDSKIP_DATABASE_URL='postgresql:///soundskip?host=/path/to/private/socket'

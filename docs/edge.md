@@ -6,7 +6,7 @@ This infrastructure is experimental. Keep writes private to invited participants
 
 ## Upload
 
-Build with Go 1.24 or later. Only `soundskip-upload` requires a separately installed AWS CLI v2 with `s3api put-object --if-none-match` and `--if-match` support. Static serving, the community service, mirrors, and Worker tests need no AWS CLI. The scratch Docker image includes the uploader binary but not AWS tooling; use an operator host or a separately prepared runtime with a writable temporary directory. The S3 adapter delegates authentication and signing to AWS tooling rather than adding an AWS SDK.
+Build with Go 1.25 or later. Only `soundskip-upload` requires a separately installed AWS CLI v2 with `s3api put-object --if-none-match` and `--if-match` support. Static serving, the community service, mirrors, and Worker tests need no AWS CLI. The scratch Docker image includes the uploader binary but not AWS tooling; use an operator host or a separately prepared runtime with a writable temporary directory. The S3 adapter delegates authentication and signing to AWS tooling rather than adding an AWS SDK.
 
 ```sh
 go build -o /tmp/soundskip-upload ./cmd/soundskip-upload
