@@ -1,6 +1,7 @@
 package distribution
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,11 +11,24 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Publish captures cooperating flat-directory writers under .soundskip-publish.lock.
 func Publish(source, root string, validate Validator) (Pointer, error) {
+	return PublishContext(context.Background(), source, root, validate, 0)
+}
+
+// PublishContext waits up to sourceLockWait (0..5m) for a busy source lock only.
+// A zero wait preserves Publish's immediate failure; cancellation stops waiting.
+func PublishContext(ctx context.Context, source, root string, validate Validator, sourceLockWait time.Duration) (Pointer, error) {
 	var zero Pointer
+	if sourceLockWait < 0 || sourceLockWait > 5*time.Minute {
+		return zero, fmt.Errorf("source lock wait must be between zero and five minutes")
+	}
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
 	if validate == nil || source == "" || root == "" {
 		return zero, fmt.Errorf("source, publication root, and validator are required")
 	}
@@ -42,10 +56,13 @@ func Publish(source, root string, validate Validator) (Pointer, error) {
 		return zero, fmt.Errorf("cannot publish into a mirror-bound root")
 	}
 	sourceLock := filepath.Join(source, ".soundskip-publish.lock")
-	if err := os.Mkdir(sourceLock, 0700); err != nil {
-		return zero, fmt.Errorf("acquire source publication lock: %w", err)
+	if err := acquireSourceLock(ctx, sourceLock, sourceLockWait); err != nil {
+		return zero, err
 	}
 	defer os.Remove(sourceLock)
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
 	entries, docs, err := captureSource(source, validate)
 	if err != nil {
 		return zero, err
@@ -83,6 +100,9 @@ func Publish(source, root string, validate Validator) (Pointer, error) {
 		if _, ok := after[entry.EpisodeKey]; !ok {
 			changes.Deletes = append(changes.Deletes, entry.EpisodeKey)
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return zero, err
 	}
 	if hasPrevious && len(changes.Upserts) == 0 && len(changes.Deletes) == 0 {
 		manifestBytes, err := mirrorRead(root, "snapshots/"+previous.Snapshot+"/manifest.json", MaxMetadataBytes)

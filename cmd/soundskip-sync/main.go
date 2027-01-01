@@ -39,16 +39,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, validate 
 	case "publish":
 		source := flags.String("source", "", "flat directory of resolved v1 KEY.json files (required)")
 		root := flags.String("root", "", "publication directory (required)")
+		sourceLockWait := flags.Duration("source-lock-wait", 30*time.Second, "maximum wait for a busy source lock, in [0, 5m]; zero fails immediately")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
-		if *source == "" || *root == "" || flags.NArg() != 0 {
-			return fmt.Errorf("usage: soundskip-sync publish -source DIRECTORY -root DIRECTORY")
+		if *source == "" || *root == "" || flags.NArg() != 0 || *sourceLockWait < 0 || *sourceLockWait > 5*time.Minute {
+			return fmt.Errorf("usage: soundskip-sync publish -source DIRECTORY -root DIRECTORY [-source-lock-wait 0..5m]")
 		}
 		if validate == nil {
 			return fmt.Errorf("document validator is required")
 		}
-		pointer, err := distribution.Publish(*source, *root, validate)
+		pointer, err := distribution.PublishContext(ctx, *source, *root, validate, *sourceLockWait)
 		if err != nil {
 			return err
 		}
