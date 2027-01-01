@@ -9,6 +9,33 @@ Use only invited participants and authorized synthetic annotations. Consent,
 retention, and community data licensing remain unresolved. Do not enable public
 writes, launch a public service, or export private evidence.
 
+## Static v0 server
+
+Build and run the synthetic v0 example locally; no registry account is needed:
+
+```sh
+docker build --tag soundskip-server:local .
+docker run --rm --name soundskip-server \
+  --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --publish 127.0.0.1:8080:8080 \
+  --mount "type=bind,src=$PWD/examples,dst=/annotations,readonly" \
+  soundskip-server:local
+```
+
+Run the [quick-start curl command](../README.md#quick-start) in another terminal;
+stop with `docker stop soundskip-server`. Replace `$PWD/examples` with an existing
+absolute directory whose files are readable by UID `65532` and whose directories
+are searchable. Keep this bind mount read-only. The image has no annotations;
+restart after changing the files. See [static v0 behavior](static.md).
+
+The scratch image contains `soundskip-server`, `soundskip-community`,
+`soundskip-ctl`, `soundskip-sync`, `soundskip-upload`, and CA certificates for
+outbound HTTPS. It has no shell or health-check utility. Only `soundskip-upload`
+requires a separately installed AWS CLI v2; the scratch image does not include
+it. Run uploads on an operator host with AWS tooling and a private writable
+temporary directory, or supply an appropriate separate runtime. Static serving,
+community publication, and mirroring need no AWS CLI or cloud account.
+
 ## Database-free mirror
 
 `compose.yaml` runs synchronization and playback reads in one nonroot
@@ -75,6 +102,8 @@ Keep both files, Docker access, database backups, and admin outputs private.
 Avoid bare `docker compose config` or `docker inspect` in shared logs because
 they can disclose the DSN. Never put secrets in command arguments or commit them.
 
+Starting without writes serves existing files only; it does not connect to or
+migrate PostgreSQL, run publication recovery, or drain pending publication jobs.
 For invited synthetic testing, enable writes and provision locally:
 
 ```sh
@@ -91,7 +120,9 @@ remaining steps. For example, run `/soundskip-ctl` via
 `docker compose -f compose.community.yaml exec -T community`; it can contact
 the API on container loopback. Use a trusted HTTPS reverse proxy and restrict
 admission before remote use. Unset `SOUNDSKIP_ENABLE_WRITES` and run `up -d`
-again to disable the write API.
+again to disable the write API and publisher. See
+[offline reconciliation](community.md#offline-reconciliation-after-restore)
+after a database restore; ordinary startup recovery cannot remove orphan files.
 
 The community service publishes flat resolved v1 files. To produce a distribution
 snapshot from the same volume:
@@ -102,7 +133,14 @@ docker compose -f compose.community.yaml run --rm --no-deps \
   -source /data/resolved -root /data/distribution
 ```
 
-Serving or mirroring that snapshot is optional; see [distribution serving](sync.md).
+This is a one-shot capture, not a recurring distribution job. The community
+volume stores flat documents at `/data/resolved` and snapshots at
+`/data/distribution`; the mirror example uses a separate volume and
+`/data/mirror`. The community HTTP listener exposes flat playback reads, not
+snapshot artifact routes. Run `soundskip-sync serve -root /data/distribution`
+with the community volume mounted read-only in a separate container to offer
+that root to mirrors, or use the [optional uploader and Worker](edge.md).
+Serving or mirroring is optional; see [distribution serving](sync.md).
 Playback reads use published files without querying PostgreSQL.
 
 ## Storage and operations
@@ -114,7 +152,7 @@ container or world-writable mount is needed. Existing volumes retain ownership.
 For bind mounts, create a dedicated directory owned by `65532:65532` with mode
 0700 before starting. Never solve permission failures with `chmod 777`.
 Keep the static v0 annotation bind mount read-only; its
-[original Docker command](../README.md#docker) remains available.
+[static v0 Docker command](#static-v0-server) remains available.
 
 Use `docker compose -f FILE logs` and `docker compose -f FILE down` to inspect
 and stop either example. `down` preserves named volumes; `down --volumes`
@@ -123,9 +161,10 @@ offline reads. Keep one writer per publication root. Password changes require
 a coordinated database role change; editing the initial secret does not rotate
 an existing PostgreSQL volume.
 
-CI's required `check` job validates both Compose files, runs the Go tests with
-an isolated PostgreSQL container, builds and runs the scratch image, preserves
-the static v0 smoke, and checks synthetic community publication through a local
-mirror and an offline mirror restart. Docker is unavailable in the local
-development environment; these container commands must be verified on a Docker
-runner before merge.
+CI's required `check` job runs actionlint and Node.js Worker tests, validates
+both Compose files, runs Go race tests with an isolated PostgreSQL container,
+builds and runs the scratch image, and checks static v0 reads, synthetic community
+publication through a local mirror, and an offline mirror restart. Its container
+IP and bridge-network checks require a Linux Docker Engine on the runner;
+Docker Desktop host networking is not assumed. Require this job to pass before
+merge; non-container tests do not establish that the deployment examples work.

@@ -34,6 +34,9 @@ go run ./cmd/soundskip-community -admin grant -contributor ID -trusted
 # for a separate moderator identity, not ordinary contributors.
 ```
 
+`grant` replaces both trust and administrator flags; omitting either sets it to
+false. Preserve the intended moderator flag when changing an existing moderator.
+
 The listen default is loopback. Put a trusted HTTPS reverse proxy in front before any remote use, restrict admission to invited participants, and do not log authorization headers, invitation bodies, DSNs, or contribution bodies. The Go client permits plaintext HTTP only on loopback, has bounded responses, and refuses redirects. This service does not supply TLS or a public registration flow.
 
 ## Contributor commands
@@ -115,7 +118,7 @@ republication.
 
 ## HTTP
 
-All write requests use `Content-Type: application/json`. Except invitation redemption, they require `Authorization: Bearer CREDENTIAL`. Unknown, missing, duplicate, or incorrectly cased top-level fields are rejected. Bodies and v1 documents are bounded; documents require exact lowercase keys/hashes, ordered nonoverlapping sponsor intervals, and one anchor algorithm. The service validates metadata, not correspondence to audio. An MP3 annotation must be produced from the encoded frame clock and independently verified by local matching.
+All write requests use `Content-Type: application/json`. Except invitation redemption, they require `Authorization: Bearer CREDENTIAL`. Unknown, missing, duplicate, or incorrectly cased top-level fields are rejected. Bodies and v1 documents are bounded; documents require exact lowercase keys/hashes, ordered nonoverlapping sponsor intervals, globally distinct anchor digests, and one anchor algorithm. This is the stricter [publication profile](v1.md#wire-validation-and-publication-policy), not a generic v1 ordering requirement. The service validates metadata, not correspondence to audio. An MP3 annotation must be produced from the encoded frame clock and independently verified by local matching.
 
 | Method and path | JSON request | Success |
 | --- | --- | --- |
@@ -164,14 +167,33 @@ Serve an existing publication directory without a DSN or write API:
 go run ./cmd/soundskip-community -publish-dir /path/to/publications
 ```
 
-The legacy `soundskip-server -dir examples` command and `/v0/episodes/.../segments` are unchanged. v0 startup snapshots and v1 live per-key reads are separate modes.
+This read-only mode ignores a configured DSN, does not migrate the database, and
+runs neither startup recovery nor the publisher. Pending publication jobs remain
+pending. The legacy `soundskip-server -dir examples` command and
+`/v0/episodes/.../segments` are unchanged. v0 startup snapshots and v1 live per-key
+reads are separate modes.
 
 ## Checks
 
 ```sh
 go test ./...
 go vet ./...
-SOUNDSKIP_TEST_DATABASE_URL='postgresql:///soundskip_test?host=/private/test/socket' go test ./internal/community -count=1
+# Set SOUNDSKIP_TEST_DATABASE_URL privately to a disposable test database DSN.
+go test ./internal/community -count=1
 ```
 
-Database tests require a disposable dedicated PostgreSQL database and create fresh random schemas. They exercise invite exchange/scoping, concurrent idempotency, shifted-reference corroboration, distinct breaks and conflicts, report review, stale privilege rejection, trust revocation, quotas, durable retries/recovery, filesystem-lock ordering and connection-loss serialization across independent publishers, explicit read committed isolation under a repeatable-read default, offline restore reconciliation (including orphan deletion and retraction), unrelated-file preservation, and reads after database closure. Local verification uses PostgreSQL 18 initialized with `initdb -A trust` under a private 0700 temporary directory, `listen_addresses=''`, and a private Unix socket; it never exposes a TCP listener. The cluster is stopped and deleted after checks. CI uses a PostgreSQL 18 service and runs `go test -race ./...` on hosted Linux. The local ARM environment cannot run the race detector. Docker smoke checks run in CI; Docker was unavailable for local verification. Never run tests against live annotation data.
+Database tests skip when `SOUNDSKIP_TEST_DATABASE_URL` is absent. Set it to a
+disposable dedicated PostgreSQL database; tests create and drop random schemas.
+For socket-only testing, initialize a cluster under a private 0700 temporary
+directory, set `listen_addresses=''`, and use a private Unix socket in the DSN
+(`postgresql:///soundskip_test?host=/private/test/socket`). Stop and delete the
+cluster afterward. Never run tests against live annotation data.
+
+Tests cover invitation scoping, concurrent idempotency, corroboration and
+conflicts, report review, stale privileges, quotas, durable retries, filesystem
+and database lock ordering, connection loss, read committed isolation under a
+repeatable-read default, offline restore reconciliation and orphan deletion,
+unrelated-file preservation, and reads after database closure. CI runs
+`go test -race ./...` against isolated PostgreSQL 18 and separately checks the
+Docker deployments. Run [Worker tests](edge.md#offline-checks) for optional edge
+delivery; those tests use no database or live bucket.
