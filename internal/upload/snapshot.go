@@ -328,6 +328,9 @@ func capture(root string) (_ *captured, err error) {
 		}
 		last = key
 	}
+	if m.Revision == 1 && (len(ch.Deletes) != 0 || len(ch.Upserts) != len(m.Entries)) {
+		return nil, errors.New("initial changes must contain the complete inventory")
+	}
 	for _, e := range m.Entries {
 		if _, err := add(base+"documents/"+e.EpisodeKey+".json", e.Size, e.SHA256, DocumentLimit); err != nil {
 			return nil, err
