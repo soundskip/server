@@ -1,6 +1,11 @@
 package identity
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,6 +29,107 @@ func TestIdentityVector(t *testing.T) {
 		t.Fatal(digest, err)
 	}
 }
+func TestRenditionFileBytes(t *testing.T) {
+	for name, data := range map[string][]byte{
+		"empty":  {},
+		"binary": {0, 255, 128, 1, 0},
+		"large":  bytes.Repeat([]byte{0, 255, 128, 1}, 32769),
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "synthetic")
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			sum := sha256.Sum256(data)
+			want := hex.EncodeToString(sum[:])
+			if got, err := Rendition(path); err != nil || got != want {
+				t.Fatalf("Rendition() = %q, %v; want %q, nil", got, err, want)
+			}
+		})
+	}
+}
+
+func TestRenditionRejectsMissingFileAndDirectory(t *testing.T) {
+	dir := t.TempDir()
+	if id, err := Rendition(filepath.Join(dir, "missing")); !errors.Is(err, os.ErrNotExist) || id != "" {
+		t.Fatalf("missing file: Rendition() = %q, %v", id, err)
+	}
+	if id, err := Rendition(dir); err == nil || !strings.Contains(err.Error(), "regular local file") || id != "" {
+		t.Fatalf("directory: Rendition() = %q, %v", id, err)
+	}
+}
+
+func TestRenditionSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "synthetic")
+	if err := os.WriteFile(path, []byte("abc"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(path, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	want, err := Rendition(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Rendition(link); err != nil || got != want {
+		t.Fatalf("regular symlink: Rendition() = %q, %v; want %q, nil", got, err, want)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := Rendition(link); err == nil || !strings.Contains(err.Error(), "regular local file") || id != "" {
+		t.Fatalf("directory symlink: Rendition() = %q, %v", id, err)
+	}
+}
+
+type growingReader struct {
+	read int
+}
+
+func (r *growingReader) Read(p []byte) (int, error) {
+	clear(p)
+	r.read += len(p)
+	return len(p), nil
+}
+
+func TestRenditionStreamBound(t *testing.T) {
+	for _, length := range []int64{0, 1, 65536, 65537} {
+		r := &growingReader{}
+		if id, err := hashRenditionStream(r, length); err == nil || !strings.Contains(err.Error(), "length changed") || id != "" {
+			t.Fatalf("growth: got %q, %v", id, err)
+		}
+		if int64(r.read) != length+1 {
+			t.Fatalf("read %d bytes; want %d", r.read, length+1)
+		}
+	}
+	if id, err := hashRenditionStream(strings.NewReader("ab"), 3); err == nil || !strings.Contains(err.Error(), "length changed") || id != "" {
+		t.Fatalf("truncation: got %q, %v", id, err)
+	}
+}
+
+type failingReader struct {
+	err error
+}
+
+func (r failingReader) Read([]byte) (int, error) { return 0, r.err }
+
+func TestRenditionStreamReadErrors(t *testing.T) {
+	want := errors.New("read failed")
+	for _, r := range []io.Reader{
+		failingReader{want},
+		io.MultiReader(strings.NewReader("abc"), failingReader{want}),
+	} {
+		if id, err := hashRenditionStream(r, 3); !errors.Is(err, want) || id != "" {
+			t.Fatalf("got %q, %v; want empty digest and %v", id, err, want)
+		}
+	}
+}
+
 func TestIdentityExactBytes(t *testing.T) {
 	base, _ := Derive("feed", "https://example.test/feed", "ep")
 	for _, s := range []string{"https://example.test/feed ", "HTTPS://example.test/feed"} {
