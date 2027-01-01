@@ -80,6 +80,8 @@ func TestCommandInputAndMissingValidator(t *testing.T) {
 		nil,
 		{"bogus"},
 		{"publish"},
+		{"publish", "-source", "unused", "-root", "unused", "-source-lock-wait", "-1s"},
+		{"publish", "-source", "unused", "-root", "unused", "-source-lock-wait", "6m"},
 		{"mirror"},
 		{"serve"},
 		{"mirror", "-root", "unused", "-upstream", "http://localhost", "-interval", "-1s"},

@@ -126,20 +126,40 @@ again to disable the write API and publisher. See
 [offline reconciliation](community.md#offline-reconciliation-after-restore)
 after a database restore; ordinary startup recovery cannot remove orphan files.
 
-The community service publishes flat resolved v1 files. To produce a distribution
-snapshot from the same volume. Stop the community publisher during capture to
-avoid competing for its publication lock:
+Capture a distribution snapshot while the community service stays online:
 
 ```sh
-docker compose -f compose.community.yaml stop community
 docker compose -f compose.community.yaml run --rm --no-deps \
   --entrypoint /soundskip-sync community publish \
   -source /data/resolved -root /data/distribution
-docker compose -f compose.community.yaml start community
 ```
 
-This is a one-shot capture, not a recurring distribution job. The community
-volume stores flat documents at `/data/resolved` and snapshots at
+Capture waits up to 30 seconds for the community publisher's source lock. Use
+`-source-lock-wait 1m` for longer contention, up to five minutes, or `0` to fail
+immediately. Interrupt or SIGTERM cancels the wait. Other failures, including a
+busy distribution-root lock, fail immediately; inspect the error and retry on the
+next scheduled run. Capture never removes another writer's lock. After a crash,
+follow [source and legacy lock recovery](sync.md#consistency-and-activation);
+stop all source writers before removing a confirmed abandoned source lock.
+
+This command captures once. Schedule it every minute with cron or a systemd
+oneshot service and timer to include later changes and withdrawals. Run one job
+per distribution root as the volume's service account. A host-installed binary
+can use a crontab entry like this, with paths adjusted to its writable volumes:
+
+```cron
+* * * * * /usr/local/bin/soundskip-sync publish -source /srv/soundskip/resolved -root /srv/soundskip/distribution -source-lock-wait 30s
+```
+
+For Compose, schedule the command above from a private wrapper that sets the same
+credential-file environment variables and repository working directory. Keep
+cron mail or service logs enabled and alert on repeated failures. Avoid overlapping
+jobs; a busy root fails rather than bypassing the active capture. Unchanged data
+keeps the current revision. A first capture activates a snapshot; ongoing changes
+require repeated capture and mirror synchronization. `changes.json` describes a
+captured revision, not a live replication feed.
+
+The community volume stores flat documents at `/data/resolved` and snapshots at
 `/data/distribution`; the mirror example uses a separate volume and
 `/data/mirror`. The community HTTP listener exposes flat playback reads, not
 snapshot artifact routes. Run `soundskip-sync serve -root /data/distribution`
@@ -169,7 +189,8 @@ an existing PostgreSQL volume.
 CI's required `check` job runs actionlint and Node.js Worker tests, validates
 both Compose files, runs Go race tests with an isolated PostgreSQL container,
 builds and runs the scratch image, and checks static v0 reads, synthetic community
-publication through a local mirror, and an offline mirror restart. Its container
+publication captured while the service stays online, playback through a local
+mirror, and an offline mirror restart. Its container
 IP and bridge-network checks require a Linux Docker Engine on the runner;
 Docker Desktop host networking is not assumed. Require this job to pass before
 merge; non-container tests do not establish that the deployment examples work.

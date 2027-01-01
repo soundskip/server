@@ -170,11 +170,17 @@ jobs:
           else:
               raise AssertionError('synthetic publication did not appear')
           PY
-          # Stop the publisher so capture cannot race its source lock.
-          docker compose -f compose.community.yaml stop community
+          community=$(docker compose -f compose.community.yaml ps -q community)
+          before=$(docker inspect --format '{{.State.Running}} {{.State.Pid}} {{.State.StartedAt}} {{.RestartCount}}' "$community")
+          test "${before%% *}" = true
           docker compose -f compose.community.yaml run --rm --no-deps \
             --entrypoint /soundskip-sync community publish \
             -source /data/resolved -root /data/distribution
+          after=$(docker inspect --format '{{.State.Running}} {{.State.Pid}} {{.State.StartedAt}} {{.RestartCount}}' "$community")
+          test "$before" = "$after"
+          key=$(python3 -c 'import json; print(json.load(open("examples/community/observation.json"))["episodeKey"])')
+          curl --fail --silent --show-error --connect-timeout 1 --max-time 2 \
+            "http://127.0.0.1:8081/v1/episodes/$key/segments" > "$RUNNER_TEMP/online-community.json"
           docker compose -f compose.yaml create --no-build mirror
           docker run --detach --name soundskip-origin \
             --network soundskip-ci_default --read-only --user 65532:65532 \
@@ -183,7 +189,6 @@ jobs:
             --entrypoint /soundskip-sync soundskip-server:local \
             serve -root /data/distribution -addr :8080
           docker compose -f compose.yaml up -d --no-build mirror
-          key=$(python3 -c 'import json; print(json.load(open("examples/community/observation.json"))["episodeKey"])')
           curl --fail --silent --show-error \
             --retry 40 --retry-all-errors --retry-delay 1 --retry-max-time 80 \
             --connect-timeout 1 --max-time 2 \
@@ -202,7 +207,7 @@ jobs:
 
           root = pathlib.Path(os.environ['RUNNER_TEMP'])
           expected = json.load(open('examples/community/observation.json', encoding='utf-8'))
-          for name in ('mirror.json', 'offline-mirror.json'):
+          for name in ('online-community.json', 'mirror.json', 'offline-mirror.json'):
               assert json.loads((root / name).read_text()) == expected
           PY
       - name: Diagnose Docker smoke failure
