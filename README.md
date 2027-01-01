@@ -10,7 +10,7 @@ only invited participants' own authorized synthetic annotations.
 
 ## Quick start
 
-Requires Go 1.24 or later and curl. From this repository:
+Requires Go 1.25 or later and curl. From this repository:
 
 ```sh
 go run ./cmd/soundskip-server -dir examples -addr 127.0.0.1:8080
