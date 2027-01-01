@@ -165,7 +165,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("server returned HTTP %d", response.StatusCode)
 	}
 	if args[0] == "retrieve" {
-		key, err := v1.Validate(data)
+		key, err := v1.ValidateWire(data)
 		if err != nil {
 			return err
 		}

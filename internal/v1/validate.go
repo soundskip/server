@@ -22,40 +22,17 @@ type segment struct {
 	after     string
 }
 
-// Validate rejects invalid v1 wire documents and returns the validated episode key.
+// Validate enforces v1 wire rules plus the optional publication profile:
+// ordered, nonoverlapping reference times and globally distinct anchor digests.
+// It returns the validated episode key; it does not resolve local audio.
 func Validate(data []byte) (string, error) {
-	if len(data) > maxDocumentBytes {
-		return "", fmt.Errorf("document exceeds %d bytes", maxDocumentBytes)
-	}
-	if !utf8.Valid(data) {
-		return "", fmt.Errorf("document must be UTF-8")
-	}
-	fields, err := object(data, "version", "episodeKey", "segments")
+	key, segments, err := parseDocument(data)
 	if err != nil {
 		return "", err
 	}
-	if !bytes.Equal(fields["version"], []byte("1")) {
-		return "", fmt.Errorf("version must be the literal JSON token 1")
-	}
-	var key string
-	if err := json.Unmarshal(fields["episodeKey"], &key); err != nil || !digestPattern.MatchString(key) {
-		return "", fmt.Errorf("episodeKey must be 64 lowercase hex characters")
-	}
-	var segments []json.RawMessage
-	if err := json.Unmarshal(fields["segments"], &segments); err != nil || segments == nil {
-		return "", fmt.Errorf("segments must be an array")
-	}
-	var algorithm string
 	var previousEnd int64
 	anchorsSeen := make(map[string]bool, 2*len(segments))
-	for i, raw := range segments {
-		s, err := parseSegment(raw)
-		if err != nil {
-			return "", fmt.Errorf("segment %d: %w", i, err)
-		}
-		if i > 0 && s.algorithm != algorithm {
-			return "", fmt.Errorf("segment %d: algorithms must be homogeneous", i)
-		}
+	for i, s := range segments {
 		if i > 0 && s.startMs < previousEnd {
 			return "", fmt.Errorf("segment %d: segments must be ordered and nonoverlapping", i)
 		}
@@ -64,10 +41,53 @@ func Validate(data []byte) (string, error) {
 		}
 		anchorsSeen[s.before] = true
 		anchorsSeen[s.after] = true
-		algorithm = s.algorithm
 		previousEnd = s.endMs
 	}
 	return key, nil
+}
+
+// ValidateWire validates generic v1 responses and returns the episode key.
+// Annotation order and shared digests are allowed; occurrence uniqueness and
+// candidate nonoverlap must be checked against the complete local audio.
+func ValidateWire(data []byte) (string, error) {
+	key, _, err := parseDocument(data)
+	return key, err
+}
+
+func parseDocument(data []byte) (string, []segment, error) {
+	if len(data) > maxDocumentBytes {
+		return "", nil, fmt.Errorf("document exceeds %d bytes", maxDocumentBytes)
+	}
+	if !utf8.Valid(data) {
+		return "", nil, fmt.Errorf("document must be UTF-8")
+	}
+	fields, err := object(data, "version", "episodeKey", "segments")
+	if err != nil {
+		return "", nil, err
+	}
+	if !bytes.Equal(fields["version"], []byte("1")) {
+		return "", nil, fmt.Errorf("version must be the literal JSON token 1")
+	}
+	var key string
+	if err := json.Unmarshal(fields["episodeKey"], &key); err != nil || !digestPattern.MatchString(key) {
+		return "", nil, fmt.Errorf("episodeKey must be 64 lowercase hex characters")
+	}
+	var rawSegments []json.RawMessage
+	if err := json.Unmarshal(fields["segments"], &rawSegments); err != nil || rawSegments == nil {
+		return "", nil, fmt.Errorf("segments must be an array")
+	}
+	segments := make([]segment, 0, len(rawSegments))
+	for i, raw := range rawSegments {
+		s, err := parseSegment(raw)
+		if err != nil {
+			return "", nil, fmt.Errorf("segment %d: %w", i, err)
+		}
+		if i > 0 && s.algorithm != segments[0].algorithm {
+			return "", nil, fmt.Errorf("segment %d: algorithms must be homogeneous", i)
+		}
+		segments = append(segments, s)
+	}
+	return key, segments, nil
 }
 
 func parseSegment(data []byte) (segment, error) {

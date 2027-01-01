@@ -9,6 +9,11 @@ import (
 
 var testKey = strings.Repeat("a", 64)
 
+var validators = map[string]func([]byte) (string, error){
+	"publication": Validate,
+	"wire":        ValidateWire,
+}
+
 func wireDocument(segments ...string) string {
 	return `{"version":1,"episodeKey":"` + testKey + `","segments":[` + strings.Join(segments, ",") + `]}`
 }
@@ -42,12 +47,14 @@ func TestAcceptValidDocuments(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			input := []byte(data)
 			original := bytes.Clone(input)
-			key, err := Validate(input)
-			if err != nil || key != testKey {
-				t.Fatalf("Validate() = %q, %v; want %q, nil", key, err, testKey)
-			}
-			if !bytes.Equal(input, original) {
-				t.Fatal("Validate mutated input")
+			for profile, validate := range validators {
+				key, err := validate(input)
+				if err != nil || key != testKey {
+					t.Fatalf("%s: got %q, %v; want %q, nil", profile, key, err, testKey)
+				}
+				if !bytes.Equal(input, original) {
+					t.Fatalf("%s mutated input", profile)
+				}
 			}
 		})
 	}
@@ -145,14 +152,16 @@ func TestRejectInvalidDocuments(t *testing.T) {
 	tests["pcm nongrid end"] = strings.Replace(valid, `"endMs":4000`, `"endMs":4001`, 1)
 	for name, data := range tests {
 		t.Run(name, func(t *testing.T) {
-			if key, err := Validate([]byte(data)); err == nil || key != "" {
-				t.Fatalf("Validate() = %q, %v; want empty key and error; input %s", key, err, data)
+			for profile, validate := range validators {
+				if key, err := validate([]byte(data)); err == nil || key != "" {
+					t.Fatalf("%s: got %q, %v; want empty key and error; input %s", profile, key, err, data)
+				}
 			}
 		})
 	}
 }
 
-func TestRejectInvalidSegmentSets(t *testing.T) {
+func TestPublicationRejectsSegmentSets(t *testing.T) {
 	for _, algorithm := range []string{"pcm8k-sha256-v0", "mp3-frames-sha256-v1"} {
 		first := wireSegment(algorithm, 2000, 4000, "0", "1")
 		otherAlgorithm := "pcm8k-sha256-v0"
@@ -161,6 +170,7 @@ func TestRejectInvalidSegmentSets(t *testing.T) {
 		}
 		for name, segments := range map[string][]string{
 			"reversed order":     {wireSegment(algorithm, 5000, 6000, "2", "3"), first},
+			"reversed adjacent":  {wireSegment(algorithm, 4000, 6000, "2", "3"), first},
 			"overlap":            {first, wireSegment(algorithm, 3000, 5000, "2", "3")},
 			"same interval":      {first, wireSegment(algorithm, 2000, 4000, "2", "3")},
 			"nested interval":    {first, wireSegment(algorithm, 2500, 3000, "2", "3")},
@@ -175,8 +185,21 @@ func TestRejectInvalidSegmentSets(t *testing.T) {
 				wireSegment(algorithm, 7000, 8000, "4", "0")},
 		} {
 			t.Run(algorithm+"/"+name, func(t *testing.T) {
-				if key, err := Validate([]byte(wireDocument(segments...))); err == nil || key != "" {
+				input := []byte(wireDocument(segments...))
+				original := bytes.Clone(input)
+				if key, err := Validate(input); err == nil || key != "" {
 					t.Fatalf("Validate() = %q, %v; want empty key and error", key, err)
+				}
+				key, err := ValidateWire(input)
+				if name == "mixed algorithms" {
+					if err == nil || key != "" {
+						t.Fatalf("ValidateWire() = %q, %v; want empty key and error", key, err)
+					}
+				} else if err != nil || key != testKey {
+					t.Fatalf("ValidateWire() = %q, %v; want %q, nil", key, err, testKey)
+				}
+				if !bytes.Equal(input, original) {
+					t.Fatal("validation mutated input")
 				}
 			})
 		}
@@ -186,11 +209,13 @@ func TestRejectInvalidSegmentSets(t *testing.T) {
 func TestDocumentSizeBoundary(t *testing.T) {
 	valid := []byte(wireDocument())
 	data := append(valid, bytes.Repeat([]byte(" "), maxDocumentBytes-len(valid))...)
-	if key, err := Validate(data); err != nil || key != testKey {
-		t.Fatalf("size limit: Validate() = %q, %v", key, err)
-	}
-	if key, err := Validate(append(data, ' ')); err == nil || key != "" || !strings.Contains(err.Error(), "exceeds") {
-		t.Fatalf("oversize: Validate() = %q, %v", key, err)
+	for profile, validate := range validators {
+		if key, err := validate(data); err != nil || key != testKey {
+			t.Fatalf("%s size limit: got %q, %v", profile, key, err)
+		}
+		if key, err := validate(append(data, ' ')); err == nil || key != "" || !strings.Contains(err.Error(), "exceeds") {
+			t.Fatalf("%s oversize: got %q, %v", profile, key, err)
+		}
 	}
 }
 
@@ -198,14 +223,25 @@ func FuzzValidate(f *testing.F) {
 	f.Add([]byte(wireDocument()))
 	f.Add([]byte(wireDocument(wireSegment("pcm8k-sha256-v0", 2000, 4000, "0", "1"))))
 	f.Add([]byte(wireDocument(wireSegment("mp3-frames-sha256-v1", 104, 731, "0", "1"))))
+	f.Add([]byte(wireDocument(
+		wireSegment("mp3-frames-sha256-v1", 1253, 1828, "1", "2"),
+		wireSegment("mp3-frames-sha256-v1", 522, 1044, "0", "1"),
+	)))
 	f.Add([]byte(`{"version":1,"version":1}`))
 	f.Fuzz(func(t *testing.T, data []byte) {
-		key, err := Validate(data)
-		if err != nil && key != "" {
-			t.Fatalf("invalid input returned key %q", key)
+		for profile, validate := range validators {
+			key, err := validate(data)
+			if err != nil && key != "" {
+				t.Fatalf("%s: invalid input returned key %q", profile, key)
+			}
+			if err == nil && !digestPattern.MatchString(key) {
+				t.Fatalf("%s: valid input returned invalid key %q", profile, key)
+			}
 		}
-		if err == nil && !digestPattern.MatchString(key) {
-			t.Fatalf("valid input returned invalid key %q", key)
+		if key, err := Validate(data); err == nil {
+			if wireKey, wireErr := ValidateWire(data); wireErr != nil || wireKey != key {
+				t.Fatalf("publication accepted but wire returned %q, %v", wireKey, wireErr)
+			}
 		}
 	})
 }
