@@ -46,11 +46,7 @@ func lockRoot(root string) (func(), error) {
 	if err := ensureDirectory(root, true); err != nil {
 		return nil, err
 	}
-	lock := filepath.Join(root, ".lock")
-	if err := os.Mkdir(lock, 0700); err != nil {
-		return nil, fmt.Errorf("acquire publication lock (inspect stale locks after crashes): %w", err)
-	}
-	return func() { _ = os.Remove(lock) }, nil
+	return lockPublicationDirectory(root)
 }
 
 func readPointer(root string) (Pointer, error) {
